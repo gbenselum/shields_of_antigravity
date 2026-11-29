@@ -59,6 +59,12 @@ interface ForgejoRepoDetails {
   error?: string;
 }
 
+interface SubagentInfo {
+  type: string;
+  role: string;
+  model?: string;
+}
+
 interface AgentInfo {
   id: string;
   shortId: string;
@@ -73,10 +79,14 @@ interface AgentInfo {
   task: string;
   prompt: string;
   model: string;
+  leadModel?: string;
+  isSwarm?: boolean;
+  skills?: string[];
+  customAgents?: string[];
   steps: StepItem[];
   stepCount: number;
   lastTool: string;
-  subagents: string[];
+  subagents: Array<string | SubagentInfo>;
   artifacts?: ArtifactItem[];
   artifactCount?: number;
   tokens: { input: number; output: number; cached?: number };
@@ -222,6 +232,64 @@ function renderSteps(steps: StepItem[]): string {
   `;
 }
 
+function formatModelLabel(raw: string | undefined): string {
+  if (!raw || raw === 'unknown') return '';
+  return raw
+    .replace(/^models\//, '')
+    .split('-')
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+    .join(' ')
+    .trim();
+}
+
+function normalizeSubagents(subs: Array<string | SubagentInfo> | undefined): SubagentInfo[] {
+  if (!Array.isArray(subs)) return [];
+  return subs.map((s) =>
+    typeof s === 'string' ? { type: 'subagent', role: s } : { type: s.type || 'subagent', role: s.role || s.type || 'worker', model: s.model },
+  );
+}
+
+function renderAgentAndSkillBadges(agent: AgentInfo, compact = false, full = false): string {
+  const parts: string[] = [];
+  const lead = formatModelLabel(agent.leadModel || agent.model);
+
+  if (agent.isSwarm) {
+    parts.push(`<span class="badge-swarm" title="Swarm mode · Lead model: ${esc(agent.leadModel || agent.model)}">❖ SWARM${lead ? ` · ${esc(lead)}` : ''}</span>`);
+  } else {
+    if (lead) {
+      parts.push(`<span class="badge-model" title="Model: ${esc(agent.model)}">◆ ${esc(lead)}</span>`);
+    }
+    const customs = agent.customAgents || [];
+    const visibleCustom = compact && !full ? customs.slice(0, 1) : customs;
+    for (const ca of visibleCustom) {
+      parts.push(`<span class="badge-custom-agent" title="Custom agent: ${esc(ca)}">@${esc(ca)}</span>`);
+    }
+    if (!compact || full) {
+      const subs = normalizeSubagents(agent.subagents);
+      const visibleSubs = full ? subs : subs.slice(0, 2);
+      for (const s of visibleSubs) {
+        const label = s.type && s.role && s.type.toLowerCase() !== s.role.toLowerCase() ? `${s.type} · ${s.role}` : s.role;
+        parts.push(`<span class="chip" title="Subagent: ${esc(label)}${s.model ? ` (${esc(s.model)})` : ''}">SUB: ${esc(label)}</span>`);
+      }
+      if (!full && subs.length > 2) {
+        parts.push(`<span class="badge-more">+${subs.length - 2} sub</span>`);
+      }
+    }
+  }
+
+  const skills = agent.skills || [];
+  const maxSkills = full ? skills.length : compact ? 2 : 4;
+  for (const sk of skills.slice(0, maxSkills)) {
+    parts.push(`<span class="badge-skill" title="Loaded skill: ${esc(sk)}">⚡ ${esc(sk)}</span>`);
+  }
+  if (skills.length > maxSkills) {
+    parts.push(`<span class="badge-more" title="${esc(skills.slice(maxSkills).join(', '))}">+${skills.length - maxSkills}</span>`);
+  }
+
+  if (parts.length === 0) return '';
+  return `<div class="${compact ? 'm-meta-badges' : 'meta-badges'}">${parts.join('')}</div>`;
+}
+
 function renderMobileCard(agent: AgentInfo): string {
   const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
   const convName = getConversationName(agent);
@@ -250,6 +318,7 @@ function renderMobileCard(agent: AgentInfo): string {
         <span class="m-age">${formatAge(agent.ageSeconds)}</span>
       </div>
       <div class="m-conv-name">${esc(convName)}</div>
+      ${renderAgentAndSkillBadges(agent, true)}
       <div class="m-card-meta">
         <span class="m-project">◈ ${esc(agent.project)}</span>
         ${fjBadges}
@@ -263,8 +332,8 @@ function renderMobileCard(agent: AgentInfo): string {
 function renderCard(agent: AgentInfo): string {
   const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
   const convName = getConversationName(agent);
-  const subagentChips = agent.subagents.map((s) => `<span class="chip">SUB: ${esc(s)}</span>`).join('');
   const toolChip = agent.lastTool ? `<span class="chip">TOOL: ${esc(agent.lastTool)}</span>` : '';
+  const metaBadges = renderAgentAndSkillBadges(agent, false);
 
   const forge = agent.forge;
   const isForgejo = forge?.provider === 'forgejo';
@@ -318,6 +387,7 @@ function renderCard(agent: AgentInfo): string {
       </div>
 
       <div class="conv-name" title="${esc(convName)}">${esc(convName)}</div>
+      ${metaBadges}
 
       <div class="task-box">
         <div class="task-label">Current Task</div>
@@ -342,7 +412,7 @@ function renderCard(agent: AgentInfo): string {
         </div>
       </div>
 
-      ${subagentChips || toolChip ? `<div class="chips">${toolChip}${subagentChips}</div>` : ''}
+      ${toolChip ? `<div class="chips">${toolChip}</div>` : ''}
 
       <div class="card-foot">
         <span>#${esc(agent.shortId)} · ${agent.stepCount}s · ${formatAge(agent.ageSeconds)}</span>
@@ -379,13 +449,26 @@ function render(): void {
   const filtered = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
     if (!q) return true;
-    return (
-      getConversationName(a).toLowerCase().includes(q) ||
-      a.project.toLowerCase().includes(q) ||
-      a.task.toLowerCase().includes(q) ||
-      a.prompt.toLowerCase().includes(q) ||
-      a.shortId.toLowerCase().includes(q)
-    );
+    const subText = normalizeSubagents(a.subagents)
+      .map((s) => `${s.type} ${s.role} ${s.model || ''}`)
+      .join(' ');
+    const haystack = [
+      getConversationName(a),
+      a.project,
+      a.task,
+      a.prompt,
+      a.shortId,
+      a.model,
+      a.leadModel || '',
+      formatModelLabel(a.leadModel || a.model),
+      a.isSwarm ? 'swarm' : '',
+      ...(a.skills || []),
+      ...(a.customAgents || []),
+      subText,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
   });
 
   const timeStr = new Date(timestamp).toLocaleTimeString();
@@ -573,7 +656,7 @@ function render(): void {
               </button>
             `).join('')}
           </div>
-          <input class="search" id="searchInput" type="search" placeholder="Filter by conversation, project, task, or ID…" value="${esc(searchQuery)}" />
+          <input class="search" id="searchInput" type="search" placeholder="Filter by conversation, project, skill, model, swarm, or ID…" value="${esc(searchQuery)}" />
         </section>
 
         <main class="grid">
@@ -952,6 +1035,7 @@ function renderDrawer(mobile = false): string {
                 <span class="m-project">◈ ${esc(agent.project)}</span>
               </div>
               <div class="m-drawer-title">${esc(convName)}</div>
+              ${renderAgentAndSkillBadges(agent, true, true)}
               ${followToast ? `<div class="toast" style="margin-top:6px">${esc(followToast)}</div>` : ''}
             </div>
             <button class="btn m-icon-btn" id="closeDrawer" aria-label="Close">✕</button>
@@ -979,6 +1063,7 @@ function renderDrawer(mobile = false): string {
           <div>
             <div class="project-badge">◈ ${esc(agent.project)}</div>
             <div class="conv-name" style="margin-top:8px">${esc(convName)}</div>
+            ${renderAgentAndSkillBadges(agent, false, true) ? `<div class="drawer-meta-strip" style="margin-top:8px">${renderAgentAndSkillBadges(agent, false, true)}</div>` : ''}
             ${agent.task && agent.task !== convName ? `<div class="task-text" style="margin-top:4px;font-size:13px;color:var(--text-1)">${esc(agent.task)}</div>` : ''}
             <div class="timestamp" style="margin-top:4px">conversation://${esc(agent.id)}</div>
             ${followToast ? `<div class="toast" style="margin-top:4px">${esc(followToast)}</div>` : ''}
