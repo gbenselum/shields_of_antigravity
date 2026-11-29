@@ -687,6 +687,24 @@ function render(): void {
        </section>`
     : '';
 
+  const roleBaseAgents = agents.filter((a) => {
+    if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
+    if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
+    return true;
+  });
+  const roleTabCounts = {
+    ALL: roleBaseAgents.length,
+    AGENT: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'agent').length,
+    SUBAGENT: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'subagent').length,
+    SWARM: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'swarm').length,
+  };
+  const roleFilterDefs: Array<{ key: typeof selectedRoleFilter; label: string; cls: string; count: number }> = [
+    { key: 'ALL', label: 'All Roles', cls: 'role-all', count: roleTabCounts.ALL },
+    { key: 'AGENT', label: 'Agent', cls: 'role-agent', count: roleTabCounts.AGENT },
+    { key: 'SUBAGENT', label: 'Sub-Agent', cls: 'role-subagent', count: roleTabCounts.SUBAGENT },
+    { key: 'SWARM', label: 'Swarm', cls: 'role-swarm', count: roleTabCounts.SWARM },
+  ];
+
   if (mobile) {
     const statePills: Array<{ key: typeof selectedFilter; label: string; count: number; dotClass?: string }> = [
       { key: 'ALL', label: 'All', count: summary.total },
@@ -730,6 +748,15 @@ function render(): void {
               ${p.dotClass ? `<span class="dot ${p.dotClass}"></span>` : ''}
               <span>${p.label}</span>
               <span class="m-pill-count">${p.count}</span>
+            </button>
+          `).join('')}
+        </section>
+
+        <section class="m-pills m-role-pills" aria-label="Filter by role">
+          ${roleFilterDefs.map((r) => `
+            <button class="m-pill m-role-pill ${r.cls} ${selectedRoleFilter === r.key ? 'active' : ''}" data-role-tab="${r.key}">
+              <span>${r.label}</span>
+              <span class="m-pill-count">${r.count}</span>
             </button>
           `).join('')}
         </section>
@@ -849,6 +876,14 @@ function render(): void {
             ${(['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'] as const).map((f) => `
               <button class="btn ${selectedFilter === f ? 'active' : ''}" data-tab="${f}">
                 ${f === 'ALL' ? `All (${summary.total})` : f}
+              </button>
+            `).join('')}
+          </div>
+          <div class="role-tabs" role="group" aria-label="Filter by role">
+            ${roleFilterDefs.map((r) => `
+              <button class="btn role-tab-btn ${r.cls} ${selectedRoleFilter === r.key ? 'active' : ''}" data-role-tab="${r.key}">
+                <span>${r.key === 'ALL' ? 'All' : r.label}</span>
+                <span class="role-tab-count">${r.count}</span>
               </button>
             `).join('')}
           </div>
@@ -1183,7 +1218,14 @@ function render(): void {
   document.querySelectorAll('[data-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       selectedFilter = (el.getAttribute('data-tab') as typeof selectedFilter) || 'ALL';
-      selectedRoleFilter = 'ALL';
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-role-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const target = (el.getAttribute('data-role-tab') as typeof selectedRoleFilter) || 'ALL';
+      selectedRoleFilter = target;
       render();
     });
   });
