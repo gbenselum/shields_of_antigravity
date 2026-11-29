@@ -313,3 +313,41 @@ Extend the data-driven Galaga mini-loop (Idea 01) so swarm sessions and multi-ag
 3. **Escort Collision & Dive Formation (`ui/src/galaga.ts`):**
    - Attach an `escorts[]` list to each `ShipSlot` (orbiting arc for Mothership, flanking V-offset for standard lead ships).
    - Check laser hits against active escorts first before hitting the parent ship; give Motherships a 2-hit shield state before respawning.
+
+---
+
+## Idea 09: Distinct Pixel Sprites for Swarm, Agent & Sub-Agent
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Sprite registry, multi-tone bitmap renderer & `ShipKind` mapping: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts#L1-L65)
+  - Data pass-through (`isSwarm`, `subagents`, `customAgents`): `renderRadar()` / `updateAgents()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+- **Related:** Builds on **Idea 01**, **Idea 07 (Swarm Mothership & Escorts)**, and **Idea 08 (Expanded Viewport)**.
+- **Locked Decisions:**
+  - **Sub-Agent Sprites:** Distinct micro-sprites (`7×6`, 2-frame) by sub-agent type: `browser` (saucer/visor), `research` (radar/eye), `image-generator` (prism/star), and `generic` (dart interceptor).
+  - **Multi-Tone Retro Palette:** Upgrade `drawSprite()` to support 2–3 tone arcade palettes (`'.'` transparent, `'1'` primary hull/state color, `'2'` bright core/cockpit/visor accent, `'3'` thruster/alert glow).
+  - **`ERROR` Signaling:** Keep the entity's own role sprite (Swarm / Agent / Sub-Agent) and signal `ERROR` via **crimson red (`#ef4444`) + flashing pixel alert halo + aggressive swooping dive**.
+
+### Concept
+Decouple **ship silhouette** (what kind of entity it is) from **ship color** (its live telemetry state) so you can read both **role** and **status** at a glance in the Galaga formation:
+
+1. **Swarm (`isSwarm: true`) — Heavy Mothership / Dreadnought (`15×10`, 2-frame):**
+   - Wide flagship silhouette in swarm violet (`#c084fc`) or red on `ERROR`, with dual animated thrusters (`'3'`) and a pulsing cyan (`#38bdf8`) energy core (`'2'`).
+2. **Standard Agent (main conversation) — Classic Galaga Cruiser / Butterfly (`11×8`, 2-frame):**
+   - Crisp mid-sized alien/ship silhouette colored by live state (`#10b981` Active, `#f59e0b` Standby, `#ef4444` Error, `#64748b` Idle) with a contrasting bright cockpit/wing-tip accent (`'2'`) and thruster flicker (`'3'`).
+3. **Sub-Agent (spawned helper / worker) — Type-Specific Mini-Sprites (`7×6`, 2-frame):**
+   - Clearly smaller, subordinate silhouettes so sub-agents read immediately as helpers/escorts:
+     - `browser` → UFO saucer with glowing visor (`'2'`)
+     - `research` → twin-wing scanner / radar-eye (`'2'`)
+     - `image-generator` → crystalline prism / star-craft (`'2'`)
+     - `generic` / `self` / custom → sleek dart interceptor (`'2'` nose/core)
+
+### Implementation Plan
+1. **Multi-Tone Sprite Renderer (`ui/src/galaga.ts`):**
+   - Upgrade `drawSprite()` to accept a palette map `{ '1': primary, '2': accent, '3': glow }` so Swarm, Agent, and Sub-Agent silhouettes look genuinely arcade-grade at the scaled-up `~1.5×` resolution from Idea 08.
+2. **Decouple `EntityRole` from `AgentState` (`ui/src/galaga.ts`):**
+   - Replace state-only `ShipKind` with `role: 'swarm' | 'agent' | 'subagent'` + `subagentType?: 'browser' | 'research' | 'image-generator' | 'generic'` for choosing the **sprite**, while `state` drives the **primary color, dive frequency, and `ERROR` flashing alert halo**.
+3. **Sprite Sheet Definitions (`ui/src/galaga.ts`):**
+   - Author 2-frame animated multi-tone pixel matrices for `swarm` (`15×10`), `agent` (`11×8`), and the 4 `subagent` variants (`7×6`).
+4. **Legend / Tooltip Clarity:**
+   - Update canvas hover tooltip to explicitly label role (`SWARM`, `AGENT`, `SUB-AGENT (<type>)`) alongside project and state.
