@@ -119,6 +119,7 @@ interface AgentInfo {
   model: string;
   leadModel?: string;
   isSwarm?: boolean;
+  swarmWorkerCount?: number;
   skills?: string[];
   customAgents?: string[];
   steps: StepItem[];
@@ -794,7 +795,18 @@ function render(): void {
     `;
   }
 
-  galaga.updateAgents(agents);
+  galaga.updateAgents(
+    agents.map((a) => ({
+      id: a.id,
+      project: a.project,
+      state: a.state,
+      task: a.task,
+      isSwarm: Boolean(a.isSwarm),
+      leadModel: formatModelLabel(a.leadModel || a.model) || a.model,
+      swarmWorkerCount: a.swarmWorkerCount || 0,
+      subagents: normalizeSubagents(a.subagents),
+    })),
+  );
   const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
   if (galagaCanvas) {
     galaga.mount(galagaCanvas);

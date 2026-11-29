@@ -1,18 +1,50 @@
+export interface GalagaSubagent {
+  type: string;
+  role: string;
+  model?: string;
+}
+
 export interface GalagaAgent {
   id: string;
   project: string;
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   task: string;
+  isSwarm?: boolean;
+  leadModel?: string;
+  swarmWorkerCount?: number;
+  subagents?: GalagaSubagent[];
 }
 
-type ShipKind = 'boss' | 'butterfly' | 'bee' | 'scout';
+type EntityRole = 'swarm' | 'agent';
+type SubagentSpriteKind = 'browser' | 'research' | 'image-generator' | 'generic';
+
+interface SpritePalette {
+  '1': string; // Primary hull / state color
+  '2': string; // Bright core / cockpit / visor accent
+  '3': string; // Thruster / alert glow
+}
+
+interface EscortDrone {
+  index: number;
+  subagentKind: SubagentSpriteKind;
+  rawType: string;
+  roleLabel: string;
+  x: number;
+  y: number;
+  alive: boolean;
+  respawnTimer: number;
+}
 
 interface ShipSlot {
   id: string;
   project: string;
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   task: string;
-  kind: ShipKind;
+  role: EntityRole;
+  isSwarm: boolean;
+  leadModel: string;
+  subagentCount: number;
+  swarmWorkerCount: number;
   homeX: number;
   homeY: number;
   x: number;
@@ -23,6 +55,9 @@ interface ShipSlot {
   diveAmp: number;
   diveSpeed: number;
   respawnDelay: number;
+  shieldHits: number;
+  shieldFlashTimer: number;
+  escorts: EscortDrone[];
 }
 
 interface Laser {
@@ -50,136 +85,257 @@ interface Star {
 const DEFAULT_W = 360;
 const DEFAULT_H = 260;
 
-const COLORS: Record<ShipKind, string> = {
-  boss: '#ef4444',
-  butterfly: '#10b981',
-  bee: '#f59e0b',
-  scout: '#64748b',
+const STATE_COLORS: Record<GalagaAgent['state'], string> = {
+  ERROR: '#ef4444',
+  ACTIVE: '#10b981',
+  STANDBY: '#f59e0b',
+  IDLE: '#64748b',
 };
 
-const SPRITES: Record<ShipKind, [string[], string[]]> = {
-  boss: [
+// 15x10 Heavy Swarm Mothership / Dreadnought (2-frame multi-tone)
+const SWARM_SPRITES: [string[], string[]] = [
+  [
+    '.....11111.....',
+    '...111222111...',
+    '..11112221111..',
+    '.111.12221.111.',
+    '111111222111111',
+    '112111111111211',
+    '.1111111111111.',
+    '..11.11111.11..',
+    '...3..1.1..3...',
+    '..3.........3..',
+  ],
+  [
+    '.....11111.....',
+    '...111222111...',
+    '..11112221111..',
+    '.111.12221.111.',
+    '111111222111111',
+    '111111222111111',
+    '.1211111111121.',
+    '..1.1111111.1..',
+    '..3...1.1...3..',
+    '...3.......3...',
+  ],
+];
+
+// 11x8 Classic Galaga Cruiser / Butterfly for Standard Agents (2-frame multi-tone)
+const AGENT_SPRITES: [string[], string[]] = [
+  [
+    '...1...1...',
+    '..112.211..',
+    '.111222111.',
+    '11.12221.11',
+    '11111111111',
+    '.1.11111.1.',
+    '..3..1..3..',
+    '.3.......3.',
+  ],
+  [
+    '..1.....1..',
+    '...12.21...',
+    '.111222111.',
+    '11.12221.11',
+    '11111111111',
+    '1..11111..1',
+    '.3..1.1..3.',
+    '..3.....3..',
+  ],
+];
+
+// 7x6 Type-Specific Sub-Agent Micro-Sprites (2-frame multi-tone)
+const SUBAGENT_SPRITES: Record<SubagentSpriteKind, [string[], string[]]> = {
+  // UFO saucer with glowing visor ('2')
+  browser: [
     [
-      '...1...1...',
-      '..111.111..',
-      '.111111111.',
-      '11.11111.11',
-      '11111111111',
-      '.1.11111.1.',
-      '..1..1..1..',
-      '.1.......1.',
+      '..111..',
+      '.12221.',
+      '1122211',
+      '1111111',
+      '.3.1.3.',
+      '.......',
     ],
     [
-      '...1...1...',
-      '..111.111..',
-      '.111111111.',
-      '11.11111.11',
-      '11111111111',
-      '1..11111..1',
-      '.1..1.1..1.',
-      '..1.....1..',
+      '..111..',
+      '.12221.',
+      '1222221',
+      '1111111',
+      '..3.3..',
+      '.3...3.',
     ],
   ],
-  butterfly: [
+  // Twin-wing scanner / radar-eye ('2')
+  research: [
     [
-      '..1...1..',
-      '.111.111.',
-      '111111111',
-      '11.111.11',
-      '.1111111.',
-      '..1.1.1..',
-      '.1.....1.',
+      '1..2..1',
+      '1112111',
+      '.12221.',
+      '1111111',
+      '1..3..1',
+      '...3...',
     ],
     [
-      '.1.....1.',
-      '..11.11..',
-      '.1111111.',
-      '11.111.11',
-      '111111111',
-      '..1.1.1..',
-      '...1.1...',
-    ],
-  ],
-  bee: [
-    [
-      '...1.1...',
-      '..11111..',
-      '.11.1.11.',
-      '111111111',
-      '.1111111.',
-      '..1...1..',
-    ],
-    [
-      '..1...1..',
-      '..11111..',
-      '111.1.111',
-      '.1111111.',
-      '..11111..',
-      '...1.1...',
+      '.1.2.1.',
+      '1122211',
+      '.11211.',
+      '1111111',
+      '.1.3.1.',
+      '..3.3..',
     ],
   ],
-  scout: [
+  // Crystalline prism / star-craft ('2')
+  'image-generator': [
+    [
+      '...2...',
+      '..121..',
+      '2122212',
+      '..121..',
+      '.3.1.3.',
+      '...3...',
+    ],
     [
       '...1...',
-      '..111..',
-      '.11111.',
-      '1.111.1',
-      '..1.1..',
+      '.21212.',
+      '1122211',
+      '.21212.',
+      '..3.3..',
+      '...3...',
+    ],
+  ],
+  // Sleek dart interceptor ('2' nose/core, '3' thruster)
+  generic: [
+    [
+      '...2...',
+      '..121..',
+      '.11211.',
+      '1111111',
+      '1..3..1',
+      '...3...',
     ],
     [
-      '...1...',
-      '..111..',
+      '...2...',
+      '..121..',
       '.11111.',
-      '.1.1.1.',
-      '..1.1..',
+      '1112111',
+      '.1.3.1.',
+      '..3.3..',
     ],
   ],
 };
 
+// Multi-tone Autonomous Player Starfighter (9x8)
 const FIGHTER_SPRITE = [
+  '....2....',
   '....1....',
-  '....1....',
-  '...111...',
-  '...111...',
+  '...121...',
+  '...121...',
   '.1.111.1.',
-  '111111111',
+  '111121111',
   '111.1.111',
-  '1...1...1',
+  '3...3...3',
 ];
 
 const EXPLOSION_FRAMES: string[][] = [
   [
-    '..1..',
-    '.111.',
-    '11111',
-    '.111.',
-    '..1..',
+    '..2..',
+    '.121.',
+    '22322',
+    '.121.',
+    '..2..',
   ],
   [
-    '1..1..1',
-    '.1.1.1.',
-    '..111..',
-    '11...11',
-    '..111..',
-    '.1.1.1.',
-    '1..1..1',
+    '1..3..1',
+    '.2.1.2.',
+    '..121..',
+    '31...13',
+    '..121..',
+    '.2.1.2.',
+    '1..3..1',
   ],
   [
-    '1.....1',
+    '3.....3',
     '..1.1..',
     '.......',
-    '1.....1',
+    '3.....3',
     '.......',
     '..1.1..',
-    '1.....1',
+    '3.....3',
   ],
 ];
 
-function stateToKind(state: GalagaAgent['state']): ShipKind {
-  if (state === 'ERROR') return 'boss';
-  if (state === 'ACTIVE') return 'butterfly';
-  if (state === 'STANDBY') return 'bee';
-  return 'scout';
+function classifySubagentType(rawType: string): SubagentSpriteKind {
+  const t = (rawType || '').toLowerCase();
+  if (t.includes('browser')) return 'browser';
+  if (t.includes('research')) return 'research';
+  if (t.includes('image')) return 'image-generator';
+  return 'generic';
+}
+
+function getShipPalette(role: EntityRole, state: GalagaAgent['state'], elapsed: number): SpritePalette {
+  const pulse = Math.sin(elapsed * 7) > 0;
+  if (state === 'ERROR') {
+    return {
+      '1': '#ef4444',
+      '2': pulse ? '#fef08a' : '#fca5a5',
+      '3': pulse ? '#f97316' : '#ef4444',
+    };
+  }
+  if (role === 'swarm') {
+    return {
+      '1': '#c084fc',
+      '2': pulse ? '#38bdf8' : '#e0f2fe',
+      '3': pulse ? '#f472b6' : '#a855f7',
+    };
+  }
+  const primary = STATE_COLORS[state];
+  if (state === 'ACTIVE') {
+    return {
+      '1': primary,
+      '2': '#a7f3d0',
+      '3': pulse ? '#38bdf8' : '#34d399',
+    };
+  }
+  if (state === 'STANDBY') {
+    return {
+      '1': primary,
+      '2': '#fef08a',
+      '3': pulse ? '#fb923c' : '#f59e0b',
+    };
+  }
+  return {
+    '1': primary,
+    '2': '#cbd5e1',
+    '3': '#475569',
+  };
+}
+
+function getSubagentPalette(parent: ShipSlot, kind: SubagentSpriteKind, elapsed: number): SpritePalette {
+  const pulse = Math.sin(elapsed * 8) > 0;
+  if (parent.state === 'ERROR') {
+    return { '1': '#ef4444', '2': '#fef08a', '3': '#f97316' };
+  }
+  if (parent.isSwarm) {
+    return {
+      '1': '#38bdf8',
+      '2': pulse ? '#e0f2fe' : '#c084fc',
+      '3': '#f472b6',
+    };
+  }
+  if (kind === 'browser') {
+    return { '1': STATE_COLORS[parent.state], '2': '#38bdf8', '3': '#94a3b8' };
+  }
+  if (kind === 'research') {
+    return { '1': STATE_COLORS[parent.state], '2': '#fde047', '3': '#38bdf8' };
+  }
+  if (kind === 'image-generator') {
+    return { '1': STATE_COLORS[parent.state], '2': '#f472b6', '3': '#c084fc' };
+  }
+  return {
+    '1': STATE_COLORS[parent.state],
+    '2': '#e6eefc',
+    '3': '#38bdf8',
+  };
 }
 
 function drawSprite(
@@ -187,7 +343,7 @@ function drawSprite(
   bitmap: string[],
   cx: number,
   cy: number,
-  color: string,
+  palette: SpritePalette,
   scale = 2,
   alpha = 1,
 ): void {
@@ -197,11 +353,12 @@ function drawSprite(
   const startY = Math.round(cy - (rows * scale) / 2);
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.fillStyle = color;
   for (let r = 0; r < rows; r++) {
     const row = bitmap[r];
     for (let c = 0; c < cols; c++) {
-      if (row[c] === '1') {
+      const ch = row[c];
+      if (ch === '1' || ch === '2' || ch === '3') {
+        ctx.fillStyle = palette[ch];
         ctx.fillRect(startX + c * scale, startY + r * scale, scale, scale);
       }
     }
@@ -214,6 +371,34 @@ const ATTRACT_AGENTS: GalagaAgent[] = [
   { id: '__attract_2', project: 'S.H.I.E.L.D.', state: 'STANDBY', task: 'Attract Mode' },
   { id: '__attract_3', project: 'S.H.I.E.L.D.', state: 'STANDBY', task: 'Attract Mode' },
 ];
+
+function buildEscorts(a: GalagaAgent, prevEscorts?: EscortDrone[]): EscortDrone[] {
+  const subs = a.subagents || [];
+  let count = 0;
+  if (a.isSwarm) {
+    const raw = Math.max(a.swarmWorkerCount || 0, subs.length);
+    count = Math.max(2, Math.min(6, raw || 3));
+  } else if (subs.length > 0) {
+    count = Math.min(4, subs.length);
+  }
+  const out: EscortDrone[] = [];
+  for (let i = 0; i < count; i++) {
+    const sub = subs[i];
+    const prev = prevEscorts?.[i];
+    const rawType = sub?.type || (a.isSwarm ? 'worker' : 'generic');
+    out.push({
+      index: i,
+      subagentKind: classifySubagentType(rawType),
+      rawType,
+      roleLabel: sub?.role || (a.isSwarm ? `Worker ${i + 1}` : `Sub-agent ${i + 1}`),
+      x: prev ? prev.x : 0,
+      y: prev ? prev.y : 0,
+      alive: prev ? prev.alive : true,
+      respawnTimer: prev ? prev.respawnTimer : 0,
+    });
+  }
+  return out;
+}
 
 class GalagaController {
   private canvas: HTMLCanvasElement | null = null;
@@ -301,60 +486,74 @@ class GalagaController {
 
     const existing = new Map(this.ships.map((s) => [s.id, s]));
 
-    const buckets: Record<ShipKind, GalagaAgent[]> = {
-      boss: [],
-      butterfly: [],
-      bee: [],
-      scout: [],
+    type RowBucket = 'swarm' | 'error' | 'active' | 'standby' | 'idle';
+    const buckets: Record<RowBucket, GalagaAgent[]> = {
+      swarm: [],
+      error: [],
+      active: [],
+      standby: [],
+      idle: [],
     };
     for (const a of source) {
-      buckets[stateToKind(a.state)].push(a);
+      if (a.isSwarm) buckets.swarm.push(a);
+      else if (a.state === 'ERROR') buckets.error.push(a);
+      else if (a.state === 'ACTIVE') buckets.active.push(a);
+      else if (a.state === 'STANDBY') buckets.standby.push(a);
+      else buckets.idle.push(a);
     }
 
-    const rowDefs: ShipKind[] = ['boss', 'butterfly', 'bee', 'scout'];
+    const rowDefs: RowBucket[] = ['swarm', 'error', 'active', 'standby', 'idle'];
     const scale = this.spriteScale;
-    const minSlotW = scale >= 2 ? 32 : 20;
+    const minSlotW = scale >= 2 ? 34 : 22;
     const perRow = Math.max(6, Math.min(10, Math.floor((this.width - 36) / minSlotW)));
-    const topPad = scale >= 2 ? 22 : 16;
-    const maxFormY = Math.max(topPad + 24, Math.round(this.height * 0.56));
+    const topPad = scale >= 2 ? 26 : 18;
+    const maxFormY = Math.max(topPad + 28, Math.round(this.height * 0.56));
 
-    // Count total active sub-rows so we fit vertically without crowding the fighter
     let totalSubRows = 0;
-    for (const kind of rowDefs) {
-      if (buckets[kind].length > 0) {
-        totalSubRows += Math.ceil(buckets[kind].length / perRow);
+    for (const b of rowDefs) {
+      if (buckets[b].length > 0) {
+        const cap = b === 'swarm' ? Math.max(2, Math.floor(perRow / 2)) : perRow;
+        totalSubRows += Math.ceil(buckets[b].length / cap);
       }
     }
     const rowStep = totalSubRows > 1
-      ? Math.min(scale >= 2 ? 28 : 19, Math.max(scale >= 2 ? 18 : 14, Math.floor((maxFormY - topPad) / (totalSubRows - 1))))
+      ? Math.min(scale >= 2 ? 30 : 20, Math.max(scale >= 2 ? 20 : 14, Math.floor((maxFormY - topPad) / (totalSubRows - 1))))
       : 0;
 
     const nextShips: ShipSlot[] = [];
     let activeRowIdx = 0;
-    for (const kind of rowDefs) {
-      const list = buckets[kind];
+    for (const b of rowDefs) {
+      const list = buckets[b];
       if (list.length === 0) continue;
+      const cap = b === 'swarm' ? Math.max(2, Math.floor(perRow / 2)) : perRow;
       for (let i = 0; i < list.length; i++) {
-        const subRow = Math.floor(i / perRow);
-        const idxInRow = i % perRow;
-        const countInSubRow = Math.min(perRow, list.length - subRow * perRow);
-        const maxSpacing = scale >= 2 ? 42 : 24;
-        const spacing = Math.min(maxSpacing, Math.floor((this.width - 44) / Math.max(1, countInSubRow)));
+        const subRow = Math.floor(i / cap);
+        const idxInRow = i % cap;
+        const countInSubRow = Math.min(cap, list.length - subRow * cap);
+        const maxSpacing = b === 'swarm' ? (scale >= 2 ? 82 : 46) : (scale >= 2 ? 44 : 26);
+        const spacing = Math.min(maxSpacing, Math.floor((this.width - 48) / Math.max(1, countInSubRow)));
         const rowWidth = (countInSubRow - 1) * spacing;
         const homeX = this.width / 2 - rowWidth / 2 + idxInRow * spacing;
         const homeY = Math.min(maxFormY, topPad + (activeRowIdx + subRow) * rowStep);
 
         const a = list[i];
+        const role: EntityRole = a.isSwarm ? 'swarm' : 'agent';
         const prev = existing.get(a.id);
+        const escorts = buildEscorts(a, prev?.escorts);
         if (prev) {
           prev.project = a.project;
           prev.state = a.state;
           prev.task = a.task;
-          prev.kind = kind;
+          prev.role = role;
+          prev.isSwarm = Boolean(a.isSwarm);
+          prev.leadModel = a.leadModel || '';
+          prev.subagentCount = (a.subagents || []).length;
+          prev.swarmWorkerCount = a.swarmWorkerCount || 0;
           prev.homeX = homeX;
           prev.homeY = homeY;
           prev.diveAmp = Math.min(this.width * 0.24, 30 + (i % 3) * 14);
-          if (kind === 'scout' && prev.mode === 'diving') {
+          prev.escorts = escorts;
+          if (a.state === 'IDLE' && prev.mode === 'diving') {
             prev.mode = 'formation';
           }
           nextShips.push(prev);
@@ -364,7 +563,11 @@ class GalagaController {
             project: a.project,
             state: a.state,
             task: a.task,
-            kind,
+            role,
+            isSwarm: Boolean(a.isSwarm),
+            leadModel: a.leadModel || '',
+            subagentCount: (a.subagents || []).length,
+            swarmWorkerCount: a.swarmWorkerCount || 0,
             homeX,
             homeY,
             x: homeX,
@@ -373,17 +576,49 @@ class GalagaController {
             diveT: 0,
             divePhase: i * 1.1,
             diveAmp: Math.min(this.width * 0.24, 30 + (i % 3) * 14),
-            diveSpeed: kind === 'boss' ? 0.62 : 0.48,
+            diveSpeed: a.state === 'ERROR' ? 0.65 : 0.48,
             respawnDelay: 0,
+            shieldHits: 0,
+            shieldFlashTimer: 0,
+            escorts,
           });
         }
       }
-      activeRowIdx += Math.ceil(list.length / perRow);
+      activeRowIdx += Math.ceil(list.length / cap);
     }
 
     this.ships = nextShips;
+    this.positionEscorts();
     if (this.reducedMotion && this.ctx) {
       this.drawFrame();
+    }
+  }
+
+  private positionEscorts(): void {
+    const scale = this.spriteScale;
+    for (const s of this.ships) {
+      const n = s.escorts.length;
+      if (n === 0) continue;
+      if (s.isSwarm) {
+        const rx = scale >= 2 ? 30 : 18;
+        const ry = scale >= 2 ? 16 : 10;
+        const sweep = Math.sin(this.elapsed * 1.6 + s.divePhase) * 0.22;
+        for (let i = 0; i < n; i++) {
+          const frac = n === 1 ? 0.5 : i / (n - 1);
+          const angle = Math.PI * (0.15 + frac * 0.7) + sweep;
+          s.escorts[i].x = s.x + Math.cos(angle) * rx;
+          s.escorts[i].y = s.y + Math.sin(angle) * ry + (scale >= 2 ? 4 : 2);
+        }
+      } else {
+        const stepX = scale >= 2 ? 16 : 10;
+        const stepY = scale >= 2 ? 9 : 6;
+        for (let i = 0; i < n; i++) {
+          const side = i % 2 === 0 ? -1 : 1;
+          const rank = Math.floor(i / 2) + 1;
+          s.escorts[i].x = s.x + side * rank * stepX;
+          s.escorts[i].y = s.y + rank * stepY;
+        }
+      }
     }
   }
 
@@ -415,8 +650,22 @@ class GalagaController {
       const r = this.canvas.getBoundingClientRect();
       const mx = ((e.clientX - r.left) / Math.max(1, r.width)) * this.width;
       const my = ((e.clientY - r.top) / Math.max(1, r.height)) * this.height;
+
+      // Check escorts first for explicit SUB-AGENT (<type>) tooltip
+      const escortHitR = this.spriteScale >= 2 ? 10 : 7;
+      for (const s of this.ships) {
+        if (s.mode === 'respawning' && s.respawnDelay > 0) continue;
+        for (const esc of s.escorts) {
+          if (!esc.alive) continue;
+          if (Math.hypot(esc.x - mx, esc.y - my) <= escortHitR) {
+            this.canvas.title = `${s.project} — SUB-AGENT (${esc.rawType}) [${s.state}]: ${esc.roleLabel}`;
+            return;
+          }
+        }
+      }
+
       let hit: ShipSlot | null = null;
-      let bestDist = this.spriteScale >= 2 ? 20 : 13;
+      let bestDist = this.spriteScale >= 2 ? 22 : 14;
       for (const s of this.ships) {
         if (s.mode === 'respawning' && s.respawnDelay > 0) continue;
         const d = Math.hypot(s.x - mx, s.y - my);
@@ -425,9 +674,16 @@ class GalagaController {
           hit = s;
         }
       }
-      this.canvas.title = hit
-        ? `${hit.project} — ${hit.state}: ${hit.task}`
-        : 'That man is playing Galaga!';
+      if (!hit) {
+        this.canvas.title = 'That man is playing Galaga!';
+      } else if (hit.isSwarm) {
+        const escortCount = hit.swarmWorkerCount || hit.subagentCount || hit.escorts.length;
+        this.canvas.title = `${hit.project} — SWARM [${hit.state}]${hit.leadModel ? ` (${hit.leadModel})` : ''}: ${escortCount} escorts`;
+      } else if (hit.subagentCount > 0) {
+        this.canvas.title = `${hit.project} — AGENT [${hit.state}] (+${hit.subagentCount} sub-agents): ${hit.task}`;
+      } else {
+        this.canvas.title = `${hit.project} — AGENT [${hit.state}]: ${hit.task}`;
+      }
     };
     canvas.addEventListener('mousemove', this.hoverHandler);
 
@@ -492,7 +748,7 @@ class GalagaController {
       }
     }
 
-    // 2. Formation sway & trigger dives
+    // 2. Formation sway & trigger dives (ERROR dives aggressively while keeping its role sprite)
     const sway = Math.sin(this.elapsed * 1.8) * Math.min(14, w * 0.035);
     const divingCount = this.ships.filter((s) => s.mode === 'diving').length;
     const maxDivers = this.busyCount >= 3 ? 3 : this.busyCount >= 1 ? 2 : 1;
@@ -500,27 +756,43 @@ class GalagaController {
     this.diveCooldown -= dt * activityScale;
     if (this.diveCooldown <= 0 && divingCount < maxDivers) {
       const candidates = this.ships.filter(
-        (s) => s.mode === 'formation' && (s.kind === 'boss' || s.kind === 'butterfly' || (this.busyCount === 0 && s.kind === 'bee')),
+        (s) =>
+          s.mode === 'formation' &&
+          !s.isSwarm &&
+          (s.state === 'ERROR' || s.state === 'ACTIVE' || (this.busyCount === 0 && s.state === 'STANDBY')),
       );
       if (candidates.length > 0) {
-        candidates.sort((a, b) => (a.kind === 'boss' ? -1 : 0) - (b.kind === 'boss' ? -1 : 0));
+        candidates.sort((a, b) => (a.state === 'ERROR' ? -1 : 0) - (b.state === 'ERROR' ? -1 : 0));
         const pick = candidates[Math.floor(Math.random() * Math.min(3, candidates.length))];
         pick.mode = 'diving';
         pick.diveT = 0;
         pick.divePhase = Math.random() * Math.PI * 2;
-        pick.diveSpeed = pick.kind === 'boss' ? 0.62 : 0.46;
+        pick.diveSpeed = pick.state === 'ERROR' ? 0.68 : 0.46;
       }
       this.diveCooldown = Math.max(0.75, 2.1 / activityScale);
     }
 
-    const padX = scale >= 2 ? 18 : 12;
+    const padX = scale >= 2 ? 20 : 12;
     for (const s of this.ships) {
+      if (s.shieldFlashTimer > 0) {
+        s.shieldFlashTimer = Math.max(0, s.shieldFlashTimer - dt);
+      }
+      for (const esc of s.escorts) {
+        if (!esc.alive) {
+          esc.respawnTimer -= dt;
+          if (esc.respawnTimer <= 0) {
+            esc.alive = true;
+            esc.respawnTimer = 0;
+          }
+        }
+      }
+
       const targetX = s.homeX + sway;
       if (s.mode === 'formation') {
         s.x += (targetX - s.x) * Math.min(1, dt * 6);
         s.y += (s.homeY - s.y) * Math.min(1, dt * 6);
       } else if (s.mode === 'diving') {
-        s.diveT += dt * s.diveSpeed * (s.kind === 'boss' ? 1.15 : 1.0);
+        s.diveT += dt * s.diveSpeed * (s.state === 'ERROR' ? 1.2 : 1.0);
         const t = s.diveT;
         s.x = Math.max(padX, Math.min(w - padX, s.homeX + Math.sin(t * Math.PI * 2.2 + s.divePhase) * s.diveAmp));
         s.y = s.homeY + t * (fy - s.homeY + 24);
@@ -540,21 +812,29 @@ class GalagaController {
             s.x = targetX;
             s.y = s.homeY;
             s.mode = 'formation';
+            s.shieldHits = 0;
           }
         }
       }
     }
 
-    // 3. Autonomous starfighter tracks diving ships (Boss > Butterfly > nearest)
+    this.positionEscorts();
+
+    // 3. Autonomous starfighter tracks diving ships (ERROR > ACTIVE > Swarm Mothership)
     const divers = this.ships.filter((s) => s.mode === 'diving' && s.y < fy - 18);
     divers.sort((a, b) => {
-      const pa = a.kind === 'boss' ? 0 : a.kind === 'butterfly' ? 1 : 2;
-      const pb = b.kind === 'boss' ? 0 : b.kind === 'butterfly' ? 1 : 2;
+      const pa = a.state === 'ERROR' ? 0 : a.state === 'ACTIVE' ? 1 : 2;
+      const pb = b.state === 'ERROR' ? 0 : b.state === 'ACTIVE' ? 1 : 2;
       if (pa !== pb) return pa - pb;
       return b.y - a.y;
     });
 
-    const targetShip = divers[0] || this.ships.find((s) => s.mode === 'formation' && (s.kind === 'boss' || s.kind === 'butterfly')) || null;
+    const mothershipTarget = this.ships.find((s) => s.isSwarm && s.mode === 'formation');
+    const targetShip =
+      divers[0] ||
+      mothershipTarget ||
+      this.ships.find((s) => s.mode === 'formation' && (s.state === 'ERROR' || s.state === 'ACTIVE')) ||
+      null;
     const desiredX = targetShip ? targetShip.x : w / 2 + Math.sin(this.elapsed * 0.9) * (w * 0.25);
     const maxStep = (Math.max(120, w * 0.42) + this.busyCount * 16) * dt;
     const dx = desiredX - this.fighterX;
@@ -563,44 +843,78 @@ class GalagaController {
 
     this.fireCooldown -= dt;
     const alignTol = scale >= 2 ? 14 : 9;
-    if (divers.length > 0 && Math.abs(dx) < alignTol && this.fireCooldown <= 0 && this.lasers.length < 4) {
+    const hasShootableTarget = divers.length > 0 || Boolean(mothershipTarget);
+    if (hasShootableTarget && Math.abs(dx) < alignTol && this.fireCooldown <= 0 && this.lasers.length < 4) {
       this.lasers.push({ x: this.fighterX, y: fy - 10, vy: -Math.max(220, h * 1.15) });
-      this.fireCooldown = Math.max(0.24, 0.48 / activityScale);
+      this.fireCooldown = Math.max(0.24, (divers.length > 0 ? 0.48 : 0.85) / activityScale);
     }
 
-    // 4. Lasers & hits
+    // 4. Lasers & protective escort interception
     const hitTol = scale >= 2 ? 12 : 7;
+    const escortTol = scale >= 2 ? 9 : 6;
     const nextLasers: Laser[] = [];
     for (const lz of this.lasers) {
       lz.y += lz.vy * dt;
       if (lz.y < -10) continue;
+
+      let intercepted = false;
+      for (const s of this.ships) {
+        if (s.mode === 'respawning' && s.respawnDelay > 0) continue;
+        for (const esc of s.escorts) {
+          if (!esc.alive) continue;
+          if (Math.abs(lz.x - esc.x) <= escortTol && Math.abs(lz.y - esc.y) <= escortTol) {
+            esc.alive = false;
+            esc.respawnTimer = 2.2;
+            this.explosions.push({
+              x: esc.x,
+              y: esc.y,
+              frame: 0,
+              timer: 0,
+              color: s.isSwarm ? '#38bdf8' : STATE_COLORS[s.state],
+            });
+            intercepted = true;
+            break;
+          }
+        }
+        if (intercepted) break;
+      }
+      if (intercepted) continue;
+
       let hitShip: ShipSlot | null = null;
       for (const s of this.ships) {
-        if (s.mode !== 'diving') continue;
-        if (Math.abs(lz.x - s.x) <= hitTol && Math.abs(lz.y - s.y) <= hitTol) {
+        if (s.mode !== 'diving' && !s.isSwarm) continue;
+        if (s.mode === 'respawning') continue;
+        const tolX = s.isSwarm ? hitTol + 4 : hitTol;
+        if (Math.abs(lz.x - s.x) <= tolX && Math.abs(lz.y - s.y) <= hitTol) {
           hitShip = s;
           break;
         }
       }
       if (hitShip) {
-        this.explosions.push({
-          x: hitShip.x,
-          y: hitShip.y,
-          frame: 0,
-          timer: 0,
-          color: COLORS[hitShip.kind],
-        });
-        hitShip.mode = 'respawning';
-        hitShip.respawnDelay = 0.65;
-        hitShip.x = hitShip.homeX;
-        hitShip.y = -14;
+        if (hitShip.isSwarm && hitShip.shieldHits < 1) {
+          hitShip.shieldHits += 1;
+          hitShip.shieldFlashTimer = 0.38;
+        } else {
+          this.explosions.push({
+            x: hitShip.x,
+            y: hitShip.y,
+            frame: 0,
+            timer: 0,
+            color: hitShip.isSwarm ? '#c084fc' : STATE_COLORS[hitShip.state],
+          });
+          hitShip.mode = 'respawning';
+          hitShip.respawnDelay = 0.75;
+          hitShip.shieldHits = 0;
+          hitShip.x = hitShip.homeX;
+          hitShip.y = -14;
+        }
       } else {
         nextLasers.push(lz);
       }
     }
     this.lasers = nextLasers;
 
-    // 5. Explosions (3-frame pixel burst)
+    // 5. Explosions (3-frame multi-tone pixel burst)
     const nextExplosions: Explosion[] = [];
     for (const ex of this.explosions) {
       ex.timer += dt;
@@ -629,15 +943,50 @@ class GalagaController {
       ctx.fillRect(Math.round(st.x), Math.round(st.y), st.size, st.size);
     }
 
-    // Wing flap frame
     const flapFrame = Math.floor(this.elapsed * 3.2) % 2;
+    const errorFlashOn = Math.floor(this.elapsed * 6) % 2 === 0;
 
-    // Ships
+    // Ships & Type-Specific Sub-Agent Escorts
     for (const s of this.ships) {
       if (s.mode === 'respawning' && s.respawnDelay > 0) continue;
-      const sprite = SPRITES[s.kind][flapFrame];
-      const alpha = s.kind === 'scout' ? 0.65 : 1;
-      drawSprite(ctx, sprite, s.x, s.y, COLORS[s.kind], scale, alpha);
+
+      const sprite = s.role === 'swarm' ? SWARM_SPRITES[flapFrame] : AGENT_SPRITES[flapFrame];
+      const palette = getShipPalette(s.role, s.state, this.elapsed);
+      const alpha = s.state === 'IDLE' && !s.isSwarm ? 0.65 : 1;
+
+      // ERROR flashing pixel alert halo (preserves entity role silhouette)
+      if (s.state === 'ERROR' && errorFlashOn) {
+        ctx.save();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = scale;
+        ctx.globalAlpha = 0.85;
+        const rx = s.isSwarm ? (scale >= 2 ? 19 : 11) : (scale >= 2 ? 14 : 8);
+        const ry = s.isSwarm ? (scale >= 2 ? 13 : 8) : (scale >= 2 ? 11 : 7);
+        ctx.strokeRect(Math.round(s.x - rx), Math.round(s.y - ry), rx * 2, ry * 2);
+        ctx.restore();
+      }
+
+      drawSprite(ctx, sprite, s.x, s.y, palette, scale, alpha);
+
+      // 2-hit pixel shield flash ring on Swarm Mothership
+      if (s.shieldFlashTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = scale;
+        ctx.globalAlpha = Math.min(1, s.shieldFlashTimer * 2.8);
+        const rx = scale >= 2 ? 19 : 11;
+        const ry = scale >= 2 ? 13 : 8;
+        ctx.strokeRect(Math.round(s.x - rx), Math.round(s.y - ry), rx * 2, ry * 2);
+        ctx.restore();
+      }
+
+      // Sub-Agent Micro-Sprites (7x6, 2-frame, type-specific)
+      for (const esc of s.escorts) {
+        if (!esc.alive) continue;
+        const escSprite = SUBAGENT_SPRITES[esc.subagentKind][flapFrame];
+        const escPal = getSubagentPalette(s, esc.subagentKind, this.elapsed);
+        drawSprite(ctx, escSprite, esc.x, esc.y, escPal, 1, 0.96);
+      }
     }
 
     // Lasers
@@ -648,16 +997,24 @@ class GalagaController {
       ctx.fillRect(Math.round(lz.x - lw / 2), Math.round(lz.y - lh / 2), lw, lh);
     }
 
-    // Explosions
+    // Multi-tone Explosions
     for (const ex of this.explosions) {
       const bm = EXPLOSION_FRAMES[ex.frame];
-      if (bm) drawSprite(ctx, bm, ex.x, ex.y, ex.color, scale, 1);
+      if (bm) {
+        drawSprite(ctx, bm, ex.x, ex.y, { '1': ex.color, '2': '#fef08a', '3': '#f97316' }, scale, 1);
+      }
     }
 
-    // Autonomous Starfighter
-    drawSprite(ctx, FIGHTER_SPRITE, this.fighterX, fy, '#38bdf8', scale, 1);
-    ctx.fillStyle = '#e6eefc';
-    ctx.fillRect(Math.round(this.fighterX - (scale >= 2 ? 1 : 0)), fy - scale, scale, scale * 2);
+    // Multi-tone Autonomous Starfighter
+    drawSprite(
+      ctx,
+      FIGHTER_SPRITE,
+      this.fighterX,
+      fy,
+      { '1': '#38bdf8', '2': '#e6eefc', '3': errorFlashOn ? '#f59e0b' : '#38bdf8' },
+      scale,
+      1,
+    );
   }
 }
 
