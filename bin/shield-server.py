@@ -6,8 +6,10 @@ MCP App server for monitoring Antigravity agents and conversations in real time.
 import base64
 import json
 import logging
+import mimetypes
 import os
 import re
+import shutil
 import sqlite3
 import ssl
 import subprocess
@@ -1850,6 +1852,115 @@ def open_target(
     }
 
 
+TEXT_ARTIFACT_EXTS = {
+    ".md", ".markdown", ".txt", ".log", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".htm", ".css", ".scss",
+    ".sh", ".bash", ".zsh", ".sql", ".xml", ".csv", ".tsv", ".env", ".rs", ".go", ".c", ".cpp", ".h", ".hpp",
+}
+IMAGE_ARTIFACT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+
+
+def _resolve_safe_artifact(conv_id: str, artifact_path: str) -> Tuple[Optional[Path], str]:
+    if not conv_id or not artifact_path:
+        return None, "Conversation ID and artifact path are required."
+    try:
+        conv_root = (BRAIN_DIR / conv_id).resolve()
+        target = Path(artifact_path).resolve()
+        target.relative_to(conv_root)
+    except Exception:
+        return None, "Invalid artifact path (outside conversation directory)."
+    if not target.is_file():
+        return None, f"Artifact not found: {target.name}"
+    return target, ""
+
+
+def read_artifact(conv_id: str, artifact_path: str) -> Dict[str, Any]:
+    target, err = _resolve_safe_artifact(conv_id, artifact_path)
+    if not target:
+        return {"ok": False, "error": err}
+
+    ext = target.suffix.lower()
+    mime, _ = mimetypes.guess_type(str(target))
+    if not mime:
+        if ext == ".md":
+            mime = "text/markdown"
+        elif ext == ".json":
+            mime = "application/json"
+        elif ext in TEXT_ARTIFACT_EXTS:
+            mime = "text/plain"
+        else:
+            mime = "application/octet-stream"
+
+    try:
+        size_bytes = target.stat().st_size
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    is_text = ext in TEXT_ARTIFACT_EXTS or mime.startswith("text/") or mime in ("application/json", "application/xml")
+    is_image = ext in IMAGE_ARTIFACT_EXTS or mime.startswith("image/")
+    max_bytes = 2 * 1024 * 1024 if is_text else 5 * 1024 * 1024
+
+    if size_bytes > max_bytes:
+        return {
+            "ok": True,
+            "name": target.name,
+            "path": str(target),
+            "mimeType": mime,
+            "sizeBytes": size_bytes,
+            "encoding": "utf-8" if is_text else "base64",
+            "content": "",
+            "tooLarge": True,
+        }
+
+    try:
+        raw = target.read_bytes()
+        if is_text and not is_image:
+            return {
+                "ok": True,
+                "name": target.name,
+                "path": str(target),
+                "mimeType": mime,
+                "sizeBytes": size_bytes,
+                "encoding": "utf-8",
+                "content": raw.decode("utf-8", errors="replace"),
+                "tooLarge": False,
+            }
+        return {
+            "ok": True,
+            "name": target.name,
+            "path": str(target),
+            "mimeType": mime,
+            "sizeBytes": size_bytes,
+            "encoding": "base64",
+            "content": base64.b64encode(raw).decode("ascii"),
+            "tooLarge": False,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Failed reading {target.name}: {exc}"}
+
+
+def save_artifact_to_downloads(conv_id: str, artifact_path: str) -> Dict[str, Any]:
+    target, err = _resolve_safe_artifact(conv_id, artifact_path)
+    if not target:
+        return {"ok": False, "statusMsg": err}
+    downloads_dir = Path.home() / "Downloads"
+    try:
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        dest = downloads_dir / target.name
+        if dest.exists():
+            stem = target.stem
+            suffix = target.suffix
+            idx = 1
+            while dest.exists():
+                dest = downloads_dir / f"{stem} ({idx}){suffix}"
+                idx += 1
+        shutil.copy2(target, dest)
+        return {"ok": True, "savedPath": str(dest), "statusMsg": f"Saved to ~/Downloads/{dest.name}"}
+    except Exception as exc:
+        logger.warning("save_artifact_to_downloads failed: %s", exc)
+        return {"ok": False, "statusMsg": f"Save failed: {exc}"}
+
+
 def send_to_agent(conv_id: str, message: str, project_path: str = "") -> Dict[str, Any]:
     msg = message.strip()
     if not conv_id or not msg:
@@ -1998,6 +2109,38 @@ TOOLS = [
             "ui": {"visibility": ["app"]},
         },
     },
+    {
+        "name": "read_artifact",
+        "title": "Read conversation artifact",
+        "description": "App-only tool to safely read a conversation artifact for in-app preview or download.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "convId": {"type": "string"},
+                "artifactPath": {"type": "string"},
+            },
+            "required": ["convId", "artifactPath"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "save_artifact_to_downloads",
+        "title": "Save artifact to Downloads",
+        "description": "App-only fallback tool to copy a conversation artifact into ~/Downloads.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "convId": {"type": "string"},
+                "artifactPath": {"type": "string"},
+            },
+            "required": ["convId", "artifactPath"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
 ]
 
 RESOURCES = [
@@ -2123,6 +2266,32 @@ def handle_request(req: Dict[str, Any]) -> None:
             host = str(args.get("host", ""))
             merge_style = str(args.get("mergeStyle", "merge") or "merge")
             res = perform_forgejo_action(op, owner, repo, index, host, merge_style)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("statusMsg", "")}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "read_artifact":
+            conv_id = str(args.get("convId", ""))
+            artifact_path = str(args.get("artifactPath", ""))
+            res = read_artifact(conv_id, artifact_path)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("name") or res.get("error", "")}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "save_artifact_to_downloads":
+            conv_id = str(args.get("convId", ""))
+            artifact_path = str(args.get("artifactPath", ""))
+            res = save_artifact_to_downloads(conv_id, artifact_path)
             _send({
                 "jsonrpc": "2.0",
                 "id": req_id,
