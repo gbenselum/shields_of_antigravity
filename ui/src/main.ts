@@ -49,11 +49,31 @@ interface ForgejoNotification {
   updatedAt: string;
 }
 
+interface ForgejoWorkflowInput {
+  name: string;
+  description?: string;
+  default?: string;
+  required?: boolean;
+  type?: string;
+  options?: string[];
+}
+
+interface ForgejoWorkflow {
+  id: string;
+  filename: string;
+  name: string;
+  defaultBranch?: string;
+  inputs?: ForgejoWorkflowInput[];
+}
+
 interface ForgejoRepoDetails {
   ok: boolean;
   owner: string;
   repo: string;
   webUrl?: string;
+  defaultBranch?: string;
+  branches?: string[];
+  workflows?: ForgejoWorkflow[];
   runs: Array<{ id: number; runNumber: number; name: string; status: string; branch: string; url: string; updatedAt: string }>;
   pulls: Array<{ number: number; title: string; user: string; head: string; base: string; mergeable: boolean; url: string }>;
   issues: Array<{ number: number; title: string; user: string; labels: string[]; url: string }>;
@@ -182,6 +202,9 @@ let activeArtifact: ArtifactPreview | null = null;
 let artifactLoading = false;
 let artifactImageZoomed = false;
 let forgejoActionBusy = false;
+let selectedDispatchWorkflow: string | null = null;
+let dispatchBranch = 'main';
+let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 
@@ -918,6 +941,58 @@ function render(): void {
     });
   });
 
+  document.querySelectorAll('[data-select-workflow]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wfId = el.getAttribute('data-select-workflow') || '';
+      if (selectedDispatchWorkflow === wfId) {
+        selectedDispatchWorkflow = null;
+      } else {
+        selectedDispatchWorkflow = wfId;
+        const wf = (forgejoDetails?.workflows || []).find((w) => w.filename === wfId);
+        dispatchBranch = wf?.defaultBranch || forgejoDetails?.defaultBranch || 'main';
+        dispatchInputs = {};
+        for (const inp of wf?.inputs || []) {
+          dispatchInputs[inp.name] = inp.default ?? '';
+        }
+      }
+      render();
+    });
+  });
+
+  document.getElementById('wfCancelBtn')?.addEventListener('click', () => {
+    selectedDispatchWorkflow = null;
+    render();
+  });
+
+  const wfBranchEl = document.getElementById('wfBranchSelect') as HTMLSelectElement | HTMLInputElement | null;
+  if (wfBranchEl) {
+    wfBranchEl.addEventListener('change', () => {
+      dispatchBranch = wfBranchEl.value;
+    });
+  }
+
+  document.querySelectorAll('[data-wf-input]').forEach((el) => {
+    const evName = el.tagName === 'SELECT' || (el as HTMLInputElement).type === 'checkbox' ? 'change' : 'input';
+    el.addEventListener(evName, () => {
+      const key = el.getAttribute('data-wf-input') || '';
+      if (!key) return;
+      if ((el as HTMLInputElement).type === 'checkbox') {
+        dispatchInputs[key] = (el as HTMLInputElement).checked ? 'true' : 'false';
+      } else {
+        dispatchInputs[key] = (el as HTMLInputElement | HTMLSelectElement).value;
+      }
+    });
+  });
+
+  document.getElementById('wfConfirmForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    if (agent && selectedDispatchWorkflow) {
+      void runForgejoWorkflowDispatch(agent, selectedDispatchWorkflow, dispatchBranch, dispatchInputs);
+    }
+  });
+
   document.querySelectorAll('[data-open-url]').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1104,9 +1179,73 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
       `).join('')
     : `<div class="empty" style="padding:10px">No open issues.</div>`;
 
+  const workflows = details.workflows || [];
+  const branches = details.branches && details.branches.length > 0 ? details.branches : [details.defaultBranch || 'main'];
+  const workflowsHtml = workflows.length > 0
+    ? workflows.map((wf) => {
+        const isSelected = selectedDispatchWorkflow === wf.filename;
+        const confirmPanel = isSelected
+          ? `<form class="wf-confirm" id="wfConfirmForm">
+               <div class="wf-field">
+                 <label for="wfBranchSelect">Branch / Ref</label>
+                 <select class="wf-input" id="wfBranchSelect">
+                   ${branches.map((b) => `<option value="${esc(b)}" ${b === dispatchBranch ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+                 </select>
+               </div>
+               ${(wf.inputs || []).map((inp) => {
+                 const val = dispatchInputs[inp.name] ?? inp.default ?? '';
+                 if (inp.type === 'choice' && inp.options && inp.options.length > 0) {
+                   return `<div class="wf-field">
+                     <label>${esc(inp.name)}${inp.required ? ' *' : ''}</label>
+                     ${inp.description ? `<span>${esc(inp.description)}</span>` : ''}
+                     <select class="wf-input" data-wf-input="${esc(inp.name)}">
+                       ${inp.options.map((opt) => `<option value="${esc(opt)}" ${opt === val ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                     </select>
+                   </div>`;
+                 }
+                 if (inp.type === 'boolean') {
+                   const checked = val === 'true';
+                   return `<div class="wf-field" style="flex-direction:row;align-items:center;gap:8px">
+                     <input type="checkbox" data-wf-input="${esc(inp.name)}" ${checked ? 'checked' : ''} />
+                     <label>${esc(inp.name)}${inp.description ? ` — ${esc(inp.description)}` : ''}</label>
+                   </div>`;
+                 }
+                 return `<div class="wf-field">
+                   <label>${esc(inp.name)}${inp.required ? ' *' : ''}</label>
+                   ${inp.description ? `<span>${esc(inp.description)}</span>` : ''}
+                   <input class="wf-input" type="text" data-wf-input="${esc(inp.name)}" value="${esc(val)}" ${inp.required ? 'required' : ''} />
+                 </div>`;
+               }).join('')}
+               <div class="wf-confirm-actions">
+                 <button type="button" class="btn" id="wfCancelBtn">Cancel</button>
+                 <button type="submit" class="btn forgejo-btn" ${forgejoActionBusy ? 'disabled' : ''}>${forgejoActionBusy ? 'Running…' : '▶ Confirm & Run'}</button>
+               </div>
+             </form>`
+          : '';
+        return `
+          <div>
+            <div class="fj-row">
+              <div class="fj-row-main">
+                <div class="fj-row-title">${esc(wf.name)}</div>
+                <div class="fj-row-sub"><span>${esc(wf.filename)}</span>${wf.inputs && wf.inputs.length > 0 ? `<span>${wf.inputs.length} input(s)</span>` : ''}</div>
+              </div>
+              <div class="fj-row-actions">
+                <button class="btn forgejo-btn" data-select-workflow="${esc(wf.filename)}" ${forgejoActionBusy ? 'disabled' : ''}>${isSelected ? 'Close' : '▶ Run'}</button>
+              </div>
+            </div>
+            ${confirmPanel}
+          </div>
+        `;
+      }).join('')
+    : `<div class="empty" style="padding:10px">No dispatchable workflows found.</div>`;
+
   return `
     <div class="fj-panel">
       ${details.error ? `<div class="toast" style="color:var(--error)">⚠ ${esc(details.error)}</div>` : ''}
+      <div class="fj-section">
+        <div class="fj-section-title">▶ Run Workflow (${workflows.length})</div>
+        ${workflowsHtml}
+      </div>
       <div class="fj-section">
         <div class="fj-section-title">${__FORGEJO_ACTIONS_ICON__ || '▶'} Actions Runs (${details.runs.length})</div>
         ${runsHtml}
@@ -1431,7 +1570,7 @@ async function loadForgejoDetails(agent: AgentInfo): Promise<void> {
   try {
     const res = await app.callServerTool({
       name: 'forgejo_repo_details',
-      arguments: { owner: forge.owner, repo: forge.repo, host: forge.host },
+      arguments: { owner: forge.owner, repo: forge.repo, host: forge.host, projectPath: agent.projectPath || '' },
     });
     const sc = res?.structuredContent as unknown as ForgejoRepoDetails | undefined;
     if (sc) forgejoDetails = sc;
@@ -1439,6 +1578,46 @@ async function loadForgejoDetails(agent: AgentInfo): Promise<void> {
     logClientError('forgejo_repo_details', err);
   } finally {
     forgejoDetailsLoading = false;
+    render();
+  }
+}
+
+async function runForgejoWorkflowDispatch(
+  agent: AgentInfo,
+  workflow: string,
+  ref: string,
+  inputs: Record<string, string>,
+): Promise<void> {
+  const forge = agent.forge;
+  if (!forge || forge.provider !== 'forgejo' || forgejoActionBusy) return;
+  forgejoActionBusy = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'trigger_forgejo_workflow',
+      arguments: {
+        owner: forge.owner,
+        repo: forge.repo,
+        workflow,
+        ref,
+        inputs,
+        host: forge.host,
+      },
+    });
+    const sc = res?.structuredContent as { ok?: boolean; statusMsg?: string } | undefined;
+    followToast = sc?.statusMsg || `Triggered ${workflow} on ${ref}`;
+    if (sc?.ok !== false) {
+      selectedDispatchWorkflow = null;
+    }
+    setTimeout(() => {
+      void loadForgejoDetails(agent);
+      void refreshNow();
+    }, 1500);
+  } catch (err) {
+    logClientError('trigger_forgejo_workflow', err);
+    followToast = `Dispatch failed: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    forgejoActionBusy = false;
     render();
   }
 }

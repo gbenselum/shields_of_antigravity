@@ -1804,6 +1804,55 @@
     .md-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .md-table th, .md-table td { border: 1px solid var(--border-1); padding: 5px 8px; text-align: left; }
     .md-table th { background: var(--bg-2); color: var(--text-0); font-weight: 700; }
+
+    /* =====================================================================
+       Forgejo Workflow Dispatch Confirm Panel (Idea 05)
+       ===================================================================== */
+    .wf-confirm {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(251, 146, 60, 0.08);
+      border: 1px solid var(--forgejo-border);
+      margin-top: 4px;
+    }
+
+    .wf-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--text-1);
+    }
+
+    .wf-field label {
+      font-family: var(--mono);
+      font-weight: 700;
+      color: var(--text-0);
+    }
+
+    .wf-input {
+      background: var(--bg-0);
+      border: 1px solid var(--border-0);
+      color: var(--text-0);
+      border-radius: 7px;
+      padding: 7px 9px;
+      font-size: 12px;
+      font-family: var(--mono);
+      outline: none;
+    }
+
+    .wf-input:focus { border-color: var(--forgejo); }
+
+    .wf-confirm-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      padding-top: 4px;
+    }
   </style>
 </head>
 <body>
