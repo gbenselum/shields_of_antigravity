@@ -481,8 +481,9 @@ class GalagaController {
   }
 
   private layoutShips(rawAgents: GalagaAgent[]): void {
-    const source = rawAgents.length > 0 ? rawAgents.slice(0, 18) : ATTRACT_AGENTS;
-    this.busyCount = rawAgents.filter((a) => a.state === 'ACTIVE' || a.state === 'ERROR').length;
+    // Only show non-IDLE agents (ACTIVE, STANDBY, ERROR); 0 running/idle shows 0 ships
+    const source = rawAgents.filter((a) => a.state !== 'IDLE').slice(0, 18);
+    this.busyCount = source.filter((a) => a.state === 'ACTIVE' || a.state === 'ERROR').length;
 
     const existing = new Map(this.ships.map((s) => [s.id, s]));
 
