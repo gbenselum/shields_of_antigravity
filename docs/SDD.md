@@ -1,6 +1,27 @@
 # Shields of Antigravity — Feature Backlog SDD
 
-> **Purpose:** Living Software Design Document capturing future feature ideas and implementation blueprints. No implementation is performed when adding items here—each entry specifies architecture, files touched, and open questions so any future session can build it cleanly.
+> **Purpose:** Living Software Design Document capturing feature blueprints, shipped status, and implementation notes.
+
+## Status Summary
+
+| ID | Feature | Status | Key Shipped Highlights |
+| :---: | :--- | :---: | :--- |
+| **01** | Data-Driven Galaga Mini-Loop | **Implemented** | Pixel-art `<canvas>` loop (`ui/src/galaga.ts`), authoritative DB run state (PR #5), `IDLE` ships hidden (PR #4) |
+| **02** | Active Agent & Loaded Skills Badges | **Implemented** | `(mtime, size)`-cached transcript scan for `skills`, `customAgents`, structured `subagents`, `isSwarm`, `leadModel` + search |
+| **03** | Upgraded Token Meter, Cost & Card Rework | **Implemented** | `config/pricing.json` (Gemini 2.5+/3/4 **90% cache discount**, PR #10), segmented bar, `summary.costByProject` strip |
+| **04** | In-App Artifact Viewer & Download | **Implemented** | Path-validated `read_artifact` & `save_artifact_to_downloads`, safe Markdown (`ui/src/markdown.ts`), zoomable images, Copy & Host Open |
+| **05** | Forgejo `workflow_dispatch` Manual Triggers | **Implemented** | `trigger_forgejo_workflow`, local `.forgejo/workflows` YAML input parser, branch picker, inline confirm; 404 circuit-breaker fix (PR #6) |
+| **06** | Unified Desktop & Mobile Card Navigation | *Draft* | Pending Desktop + Mobile navigation sign-off |
+| **07** | Galaga Swarm Mothership & Escort Wings | **Implemented** | `15×10` Mothership with 2-hit pixel shield & orbiting escorts (up to 6), standard agent flanking wingmen (up to 4) |
+| **08** | Expanded Galaga Hero Viewport | **Implemented** | `ResizeObserver`-driven responsive canvas, Desktop `2×` wide layout + 2×2 KPIs + Spend card, Mobile full-width hero |
+| **09** | Distinct Pixel Sprites (Swarm / Agent / Sub-Agent) | **Implemented** | Decoupled silhouette vs state color, 4 type-specific `7×6` sub-agent sprites, 3-tone arcade palette, `ERROR` alert halo |
+| **10** | Android Companion App & HTTP Bridge | *Parked* | Preserved options (PWA, Hybrid APK, Native Compose) for future exploration |
+| **11** | Paginated Conversation List | *Draft* | Top 20 + "Show More" button; pending clarifications |
+| **12** | Role-Aware Active Status Badge on Cards | **Implemented** | Two-tone split compound Active pills (`SWARM │ ACTIVE`, `AGENT │ ACTIVE`, `SUB-AGENT │ ACTIVE`) with mini pixel SVGs |
+| **13** | Composable Role Filter | **Implemented** | Segmented `All · Agent · Sub-Agent · Swarm` filter with live counts on Desktop & Mobile |
+| **14** | KPI Role Breakdown with Galaga Sprites | **Implemented** | Hero KPI count + 3 clickable mini sprite role counters wired to composable `(state, role)` filtering |
+| **15** | "Boss Mode" — Corporate Dashboard Toggle | **Implemented** | Pluggable `TelemetryVisualizer` (`ui/src/visualizer.ts`), interactive **Live Agent Topology Map** (`ui/src/topology.ts`), corporate skin |
+| **16** | Custom Antigravity Captain America Shield Emblem | **Implemented** | `64×64` vector emblem (`assets/logo.svg`), build-inlined as `__SHIELD_LOGO__` for Desktop & Mobile |
 
 ---
 
@@ -46,6 +67,9 @@ Each tracked agent (up to 18, matching the current radar cap) is represented as 
    - **Add:** `ui/src/galaga.ts` (sprite bitmaps, starfield, formation/dive/fighter state machine, `updateAgents()` reconciler).
    - **Modify:** [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts) (replace `renderRadar()` markup and wire `updateAgents()` without tearing down the canvas).
    - **Modify:** [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html) (replace `.radar-svg` / `.radar-sweep` CSS with `.galaga-canvas` pixelated styling and caption fit).
+6. **Shipped Notes (PR #4 & PR #5):**
+   - `IDLE` agents are hidden from the Galaga canvas (0 active/standby/error = calm empty starfield with no attract-mode enemies) so the stage reflects live work only.
+   - Live run state reads authoritative `status` (`CASCADE_RUN_STATUS_RUNNING` / `CASCADE_RUN_STATUS_IDLE`) and `not_fully_idle` directly from `~/.gemini/antigravity/conversation_summaries.db`.
 
 ---
 
@@ -128,6 +152,10 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
    - **Project Cost Rollup UI:** Surface `costByProject` cleanly in the dashboard (e.g., compact project cost strip/badges in the overview or filter bar so clicking a project both shows its total spend and filters its conversations).
    - **Holistic Card Rework:** Rebalance card padding, vertical rhythm, muted surfaces, border contrast, and color hierarchy so the combined new info (Agent/Swarm badge, Skill chips, Steps, Token/Cost Meter, Actions) feels as crisp and balanced as the main top dashboard UI.
    - **Detail Drawer:** Mirror the upgraded Token & Cost Meter with full `$` breakdown in `renderDrawer()` instead of flat chips.
+4. **Shipped Notes (PR #10 — Pricing & Cache Accounting):**
+   - Pricing table lives in [config/pricing.json](file:///home/gabriel/Projects/shields_of_antigravity/config/pricing.json).
+   - Gemini 2.5+, 3, and 4 cached input rates use Google AI Studio's **90% cache discount** (`0.10×` of input rate); Gemini 2.0 remains at 75% (`0.25×`).
+   - In `transcript.jsonl`, `input_tokens` is uncached-only and `cache_read_tokens` is separate (no double-counting).
 
 ---
 
@@ -186,6 +214,8 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
 3. **UI Controls (Desktop & Mobile):**
    - In the **Forgejo Drawer Tab**, add a **"Run Workflow" (`▶`)** section listing dispatchable workflows.
    - Clicking a workflow opens an inline **Confirm Panel** (branch picker defaulting to repo default branch, optional input fields if defined, and `Confirm & Run` / `Cancel` buttons) with live toast feedback.
+4. **Shipped Notes (PR #6 — Forgejo 10.0.3 Compatibility):**
+   - Forgejo `10.0.3` returns `404` on `GET /api/v1/repos/{owner}/{repo}/actions/workflows`; the client no longer trips the 60s offline circuit breaker on `404` once the base URL is verified online, and falls back seamlessly to local `.forgejo/workflows/*.yml` / `.github/workflows/*.yml` YAML parsing.
 
 ---
 
@@ -558,3 +588,5 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 2. **Wire into Desktop & Mobile Topbars (`ui/src/main.ts`):**
    - Replace both inline `<svg class="emblem">` blocks (`L703` & `L783`) with a shared `renderEmblem(bossMode)` helper (either inlined from `assets/logo.svg` at build time or shared SVG string) so Desktop, Mobile, and `assets/logo.svg` stay 100% in sync.
    - Preserve subtle hover/glow styling in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html) if desired.
+3. **Shipped Notes:**
+   - [assets/logo.svg](file:///home/gabriel/Projects/shields_of_antigravity/assets/logo.svg) is inlined at build time by `ui/build.mjs` as `__SHIELD_LOGO__` and reused in `plugin.json` and `README.md`.
