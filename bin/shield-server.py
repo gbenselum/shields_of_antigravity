@@ -1483,6 +1483,7 @@ def _scan_transcript_full_meta(
     subagents: List[Dict[str, str]] = []
     seen_sub_keys: set = set()
     is_swarm = False
+    swarm_workers: set = set()
     lead_model = ""
     total_in = 0
     total_out = 0
@@ -1530,6 +1531,18 @@ def _scan_transcript_full_meta(
 
                     if tname == "swarm":
                         is_swarm = True
+                        if _strip_quotes(args.get("action", "")).lower() == "add":
+                            wname = _strip_quotes(args.get("name", "")).strip() or f"worker-{len(swarm_workers) + 1}"
+                            raw_tasks = args.get("tasks")
+                            raw_n = args.get("n")
+                            if isinstance(raw_tasks, list) and raw_tasks:
+                                for idx in range(len(raw_tasks)):
+                                    swarm_workers.add(f"{wname}-{idx + 1}")
+                            elif isinstance(raw_n, int) and raw_n > 1:
+                                for idx in range(raw_n):
+                                    swarm_workers.add(f"{wname}-{idx + 1}")
+                            else:
+                                swarm_workers.add(wname)
                     elif tname in ("read_file", "view_file"):
                         p = _strip_quotes(args.get("Path") or args.get("AbsolutePath") or "")
                         if p:
@@ -1569,6 +1582,7 @@ def _scan_transcript_full_meta(
         "customAgents": custom_agents,
         "subagents": subagents,
         "isSwarm": is_swarm,
+        "swarmWorkerCount": len(swarm_workers),
         "leadModel": lead_model,
         "tokens": {"input": total_in, "output": total_out, "cached": total_cached},
         "usageEntries": usage_entries,
@@ -1829,6 +1843,7 @@ def _inspect_conversation(
         "model": final_model,
         "leadModel": full_meta.get("leadModel") or final_model,
         "isSwarm": bool(full_meta.get("isSwarm")),
+        "swarmWorkerCount": int(full_meta.get("swarmWorkerCount") or 0),
         "skills": full_meta.get("skills") or [],
         "customAgents": full_meta.get("customAgents") or [],
         "steps": latest_steps,
