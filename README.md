@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.0.0-1d4ed8?style=flat-square" alt="Version 2.0.0" />
+  <img src="https://img.shields.io/badge/version-3.0.0-1d4ed8?style=flat-square" alt="Version 3.0.0" />
   <img src="https://img.shields.io/badge/Antigravity-MCP%20App%20Plugin-10b981?style=flat-square" alt="Antigravity MCP App Plugin" />
   <img src="https://img.shields.io/badge/stack-Python%20%2B%20TypeScript-6366f1?style=flat-square" alt="Python + TypeScript" />
 </p>
