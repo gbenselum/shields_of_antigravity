@@ -29,6 +29,7 @@ const result = await esbuild.build({
   define: {
     __GAUNTLET_ICON__: JSON.stringify(iconDataUri),
     __WRENCH_ICON__: JSON.stringify(wrenchDataUri),
+    __SHIELD_LOGO__: JSON.stringify(readSvg('logo.svg')),
     __FORGEJO_LOGO__: JSON.stringify(readSvg('forgejo-logo.svg')),
     __FORGEJO_ACTIONS_ICON__: JSON.stringify(readSvg('forgejo-actions.svg')),
     __PR_ICON__: JSON.stringify(readSvg('icon-pr.svg')),
