@@ -217,3 +217,35 @@ Antigravity MCP Apps do not currently expose a native host API to switch the act
 
 ### Open Questions
 - [ ] Does this unified **Desktop (Left-click Drawer + Right-click Menu + Hotkeys) + Mobile (Tap Drawer + `⋯`/Long-press Bottom Sheet + Prev/Next)** model feel right to lock **Idea 06**?
+
+---
+
+## Idea 07: Galaga Swarm Mothership & Sub-Agent Escort Wings
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Galaga renderer & state machine: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts)
+  - Data pass-through: `GalagaAgent` mapping in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Optional swarm worker count extraction: `_scan_transcript_full_meta()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+
+### Concept
+Extend the data-driven Galaga mini-loop (Idea 01) so swarm sessions and multi-agent conversations visually stand out in formation:
+1. **Swarm Mothership (`isSwarm: true`):**
+   - Renders as a larger, distinct **15×10 pixel Mothership** in swarm violet (`#c084fc`) with a pulsing cyan (`#38bdf8`) core hovering at the top of the formation.
+   - Surrounded by a **defensive arc of 5×5 Escort Drones** (up to 6 visible, reflecting swarm workers/sub-agents) orbiting in front of the Mothership.
+   - **Protective Behavior:** Escorts actively intercept incoming laser bolts aimed at the Mothership (bursting into a quick pixel spark and respawning into the ring). If a shot slips through to the Mothership, it flashes a **2-hit pixel shield ring** instead of popping on a single hit.
+2. **Standard Agent with Sub-Agents (`!isSwarm && subagents.length > 0`):**
+   - Keeps its state-colored lead ship (Boss / Butterfly / Bee / Scout), flanked by **compact 5×5 Wingman Drones** (1 per sub-agent, capped at 4 visible) flying in tight V-formation beside/in front of it.
+   - When the parent ship dives, its wingmen dive in formation with it and absorb the first laser hit (bursting and respawning back into wing formation).
+3. **Hover Tooltips:**
+   - Swarm Mothership: `<project> — SWARM (<leadModel>): <N> escorts`
+   - Lead ship with sub-agents: `<project> — <STATE> (+<N> sub-agents): <task>`
+
+### Implementation Plan
+1. **Extend `GalagaAgent` (`ui/src/galaga.ts` & `ui/src/main.ts`):**
+   - Pass `isSwarm`, `leadModel`, and `subagentCount` (plus optional `swarmWorkerCount`) into `galaga.updateAgents()`.
+2. **New Pixel Bitmaps (`ui/src/galaga.ts`):**
+   - Add 2-frame `15×10` Mothership sprite (with pulsing core), `5×5` Escort/Wingman Drone sprite, and pixel shield-flash ring overlay.
+3. **Escort Collision & Dive Formation (`ui/src/galaga.ts`):**
+   - Attach an `escorts[]` list to each `ShipSlot` (orbiting arc for Mothership, flanking V-offset for standard lead ships).
+   - Check laser hits against active escorts first before hitting the parent ship; give Motherships a 2-hit shield state before respawning.
