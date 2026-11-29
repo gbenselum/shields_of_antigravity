@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { galaga } from './galaga';
 
 declare const __GAUNTLET_ICON__: string;
 declare const __WRENCH_ICON__: string;
@@ -194,43 +195,11 @@ function formatTokens(n: number | undefined): string {
   return String(val);
 }
 
-function renderRadar(agents: AgentInfo[]): string {
-  const blips = agents.slice(0, 18).map((a, idx) => {
-    const angle = (idx * 137.5 * Math.PI) / 180;
-    const radius = a.state === 'ACTIVE' ? 24 + (idx % 3) * 10 : a.state === 'STANDBY' ? 48 + (idx % 2) * 8 : 64;
-    const x = 80 + Math.cos(angle) * radius;
-    const y = 80 + Math.sin(angle) * radius;
-    const color =
-      a.state === 'ACTIVE' ? '#10b981' :
-      a.state === 'ERROR' ? '#ef4444' :
-      a.state === 'STANDBY' ? '#f59e0b' : '#64748b';
-    const r = a.state === 'ACTIVE' || a.state === 'ERROR' ? 4 : 2.8;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${color}">
-      <title>${esc(a.project)} — ${esc(a.state)}: ${esc(a.task)}</title>
-    </circle>`;
-  }).join('');
-
+function renderRadar(): string {
   return `
     <div class="radar-card">
-      <svg class="radar-svg" viewBox="0 0 160 160" aria-label="Agent Activity Radar">
-        <defs>
-          <linearGradient id="sweepGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="rgba(56,189,248,0)" />
-            <stop offset="100%" stop-color="rgba(56,189,248,0.38)" />
-          </linearGradient>
-        </defs>
-        <circle cx="80" cy="80" r="72" fill="none" stroke="rgba(56,189,248,0.22)" stroke-width="1" />
-        <circle cx="80" cy="80" r="50" fill="none" stroke="rgba(56,189,248,0.16)" stroke-width="1" />
-        <circle cx="80" cy="80" r="28" fill="none" stroke="rgba(56,189,248,0.16)" stroke-width="1" />
-        <line x1="80" y1="8" x2="80" y2="152" stroke="rgba(56,189,248,0.12)" stroke-width="1" />
-        <line x1="8" y1="80" x2="152" y2="80" stroke="rgba(56,189,248,0.12)" stroke-width="1" />
-        <g class="radar-sweep">
-          <path d="M80,80 L80,8 A72,72 0 0,1 142,44 Z" fill="url(#sweepGrad)" />
-        </g>
-        ${blips}
-        <circle cx="80" cy="80" r="3" fill="#38bdf8" />
-      </svg>
-      <div class="radar-caption">LIVE TELEMETRY SCAN</div>
+      <canvas class="galaga-canvas" id="galagaCanvas" width="156" height="156" aria-label="That man is playing Galaga!"></canvas>
+      <div class="radar-caption">That man is playing Galaga!</div>
     </div>
   `;
 }
@@ -571,7 +540,7 @@ function render(): void {
         ${errorPanelHtml}
 
         <section class="overview">
-          ${renderRadar(agents)}
+          ${renderRadar()}
           <div class="stats-grid">
             <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
               <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
@@ -613,6 +582,16 @@ function render(): void {
       </div>
       ${renderDrawer(false)}
     `;
+  }
+
+  if (mobile) {
+    galaga.stop();
+  } else {
+    galaga.updateAgents(agents);
+    const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
+    if (galagaCanvas) {
+      galaga.mount(galagaCanvas);
+    }
   }
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
@@ -1232,8 +1211,15 @@ window.addEventListener('resize', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && autoRefresh) {
-    void refreshNow();
+  if (document.hidden) {
+    galaga.stop();
+  } else {
+    if (!isMobileMode()) {
+      galaga.start();
+    }
+    if (autoRefresh) {
+      void refreshNow();
+    }
   }
 });
 

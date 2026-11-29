@@ -187,27 +187,26 @@
       overflow: hidden;
     }
 
-    .radar-svg {
+    .galaga-canvas {
       width: 156px;
       height: 156px;
-    }
-
-    .radar-sweep {
-      transform-origin: 80px 80px;
-      animation: spin 4.5s linear infinite;
-    }
-
-    @keyframes spin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
+      display: block;
+      border-radius: 10px;
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #070b14;
     }
 
     .radar-caption {
       font-family: var(--mono);
-      font-size: 10px;
-      letter-spacing: 0.12em;
+      font-size: 9px;
+      letter-spacing: 0.06em;
       color: var(--text-2);
-      margin-top: 4px;
+      margin-top: 6px;
+      text-align: center;
+      line-height: 1.25;
+      max-width: 160px;
     }
 
     .stats-grid {
