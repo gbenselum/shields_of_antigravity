@@ -6,8 +6,10 @@ MCP App server for monitoring Antigravity agents and conversations in real time.
 import base64
 import json
 import logging
+import mimetypes
 import os
 import re
+import shutil
 import sqlite3
 import ssl
 import subprocess
@@ -716,19 +718,142 @@ def _get_forgejo_notifications() -> Dict[str, Any]:
     }
 
 
-def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str, Any]:
-    """Fetch detailed Forgejo Actions runs, open PRs, and open issues for the drawer."""
+def _parse_local_dispatch_workflows(project_path: str) -> Dict[str, Dict[str, Any]]:
+    """Lightweight pure-Python parser for local .forgejo/workflows and .github/workflows YAML files
+    to detect workflow_dispatch triggers and their inputs.
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    if not project_path:
+        return found
+    base = Path(project_path)
+    if not base.is_dir():
+        return found
+
+    for rel in (".forgejo/workflows", ".github/workflows"):
+        wf_dir = base / rel
+        if not wf_dir.is_dir():
+            continue
+        for wf_file in sorted(wf_dir.iterdir()):
+            if wf_file.suffix.lower() not in (".yml", ".yaml") or not wf_file.is_file():
+                continue
+            try:
+                text = wf_file.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            if "workflow_dispatch" not in text:
+                continue
+
+            wf_name = wf_file.stem
+            m_name = re.search(r'^\s*name:\s*["\']?([^"\'\n#]+)["\']?', text, re.MULTILINE)
+            if m_name:
+                wf_name = m_name.group(1).strip()
+
+            # Extract inputs block under workflow_dispatch:
+            inputs: List[Dict[str, Any]] = []
+            lines = text.splitlines()
+            in_wd = False
+            wd_indent = -1
+            in_inputs = False
+            inputs_indent = -1
+            cur_input: Optional[Dict[str, Any]] = None
+            cur_input_indent = -1
+            in_options = False
+
+            for ln in lines:
+                stripped = ln.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(ln) - len(ln.lstrip(" "))
+
+                if not in_wd:
+                    if re.match(r"^workflow_dispatch\s*:", stripped):
+                        in_wd = True
+                        wd_indent = indent
+                    continue
+
+                if indent <= wd_indent:
+                    break
+
+                if not in_inputs:
+                    if re.match(r"^inputs\s*:", stripped):
+                        in_inputs = True
+                        inputs_indent = indent
+                    continue
+
+                if indent <= inputs_indent:
+                    break
+
+                if cur_input is None or indent <= cur_input_indent:
+                    m_key = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
+                    if m_key:
+                        cur_input = {
+                            "name": m_key.group(1),
+                            "description": "",
+                            "default": "",
+                            "required": False,
+                            "type": "string",
+                            "options": [],
+                        }
+                        cur_input_indent = indent
+                        in_options = False
+                        inputs.append(cur_input)
+                    continue
+
+                if cur_input is not None:
+                    if in_options and stripped.startswith("- "):
+                        val = _strip_quotes(stripped[2:].strip())
+                        if val:
+                            cur_input["options"].append(val)
+                        continue
+                    in_options = False
+                    m_prop = re.match(r"^(description|default|required|type|options)\s*:\s*(.*)$", stripped)
+                    if m_prop:
+                        pkey, pval = m_prop.group(1), _strip_quotes(m_prop.group(2).strip())
+                        if pkey == "required":
+                            cur_input["required"] = pval.lower() in ("true", "yes", "1")
+                        elif pkey == "options":
+                            in_options = True
+                            if pval.startswith("[") and pval.endswith("]"):
+                                cur_input["options"] = [
+                                    _strip_quotes(x.strip()) for x in pval[1:-1].split(",") if x.strip()
+                                ]
+                                in_options = False
+                        else:
+                            cur_input[pkey] = pval
+
+            found[wf_file.name] = {
+                "id": wf_file.name,
+                "filename": wf_file.name,
+                "name": wf_name,
+                "inputs": inputs,
+            }
+    return found
+
+
+def get_forgejo_repo_details(
+    owner: str,
+    repo: str,
+    host: str = "",
+    project_path: str = "",
+) -> Dict[str, Any]:
+    """Fetch detailed Forgejo Actions runs, dispatchable workflows, open PRs, and open issues for the drawer."""
     if not owner or not repo:
-        return {"ok": False, "error": "owner and repo are required", "runs": [], "pulls": [], "issues": []}
+        return {"ok": False, "error": "owner and repo are required", "runs": [], "pulls": [], "issues": [], "workflows": [], "branches": [], "defaultBranch": "main"}
 
     runs_out: List[Dict[str, Any]] = []
     pulls_out: List[Dict[str, Any]] = []
     issues_out: List[Dict[str, Any]] = []
+    workflows_out: List[Dict[str, Any]] = []
+    branches_out: List[str] = []
+    default_branch = "main"
     errors: List[str] = []
+    base_url = ""
 
-    runs_data, base_url, err_runs = _forgejo_request(
+    runs_data, base_runs, err_runs = _forgejo_request(
         f"/repos/{owner}/{repo}/actions/tasks?limit=10", host_hint=host, timeout=3.5
     )
+    if base_runs:
+        base_url = base_runs
     if isinstance(runs_data, dict):
         for r in (runs_data.get("workflow_runs") or [])[:10]:
             runs_out.append({
@@ -742,6 +867,44 @@ def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str,
             })
     elif err_runs and "404" not in err_runs:
         errors.append(err_runs)
+
+    # Fetch repo metadata (default branch), branches, and dispatchable workflows
+    repo_meta, base_meta, _ = _forgejo_request(f"/repos/{owner}/{repo}", host_hint=host, timeout=3.0)
+    if base_meta:
+        base_url = base_meta
+    if isinstance(repo_meta, dict) and repo_meta.get("default_branch"):
+        default_branch = str(repo_meta["default_branch"])
+
+    br_data, _, _ = _forgejo_request(f"/repos/{owner}/{repo}/branches?limit=20", host_hint=host, timeout=3.0)
+    if isinstance(br_data, list):
+        for br in br_data:
+            bname = str(br.get("name") or "").strip()
+            if bname and bname not in branches_out:
+                branches_out.append(bname)
+    if default_branch not in branches_out:
+        branches_out.insert(0, default_branch)
+
+    local_wfs = _parse_local_dispatch_workflows(project_path)
+    seen_wf_files: set = set()
+    wf_api, _, _ = _forgejo_request(f"/repos/{owner}/{repo}/actions/workflows", host_hint=host, timeout=3.0)
+    if isinstance(wf_api, dict) and isinstance(wf_api.get("workflows"), list):
+        for wf in wf_api["workflows"]:
+            path_str = str(wf.get("path") or wf.get("id") or "")
+            fname = Path(path_str).name if path_str else str(wf.get("id") or "")
+            if not fname:
+                continue
+            seen_wf_files.add(fname)
+            local_match = local_wfs.get(fname)
+            workflows_out.append({
+                "id": fname,
+                "filename": fname,
+                "name": str(wf.get("name") or (local_match["name"] if local_match else fname)),
+                "defaultBranch": default_branch,
+                "inputs": local_match["inputs"] if local_match else [],
+            })
+    for fname, lw in local_wfs.items():
+        if fname not in seen_wf_files:
+            workflows_out.append({**lw, "defaultBranch": default_branch})
 
     pulls_data, base_pr, err_prs = _forgejo_request(
         f"/repos/{owner}/{repo}/pulls?state=open&limit=15", host_hint=host, timeout=3.5
@@ -790,11 +953,44 @@ def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str,
         "owner": owner,
         "repo": repo,
         "webUrl": f"{base_url}/{owner}/{repo}" if base_url else "",
+        "defaultBranch": default_branch,
+        "branches": branches_out,
+        "workflows": workflows_out,
         "runs": runs_out,
         "pulls": pulls_out,
         "issues": issues_out,
         "error": "; ".join(dedup_errors) if dedup_errors else "",
     }
+
+
+def trigger_forgejo_workflow(
+    owner: str,
+    repo: str,
+    workflow: str,
+    ref: str,
+    inputs: Optional[Dict[str, Any]] = None,
+    host: str = "",
+) -> Dict[str, Any]:
+    if not owner or not repo or not workflow or not ref:
+        return {"ok": False, "statusMsg": "owner, repo, workflow, and ref are required"}
+    payload: Dict[str, Any] = {"ref": ref}
+    if inputs and isinstance(inputs, dict):
+        clean_inputs = {str(k): str(v) for k, v in inputs.items() if k}
+        if clean_inputs:
+            payload["inputs"] = clean_inputs
+    wf_enc = urllib.parse.quote(workflow, safe="")
+    _, _, err = _forgejo_request(
+        f"/repos/{owner}/{repo}/actions/workflows/{wf_enc}/dispatches",
+        method="POST",
+        body=payload,
+        host_hint=host,
+        timeout=5.0,
+        force=True,
+    )
+    if err:
+        return {"ok": False, "statusMsg": f"Workflow dispatch failed: {err}"}
+    _FORGEJO_ACTIONS_CACHE.pop(f"{owner}/{repo}", None)
+    return {"ok": True, "statusMsg": f"Triggered {workflow} on {ref}"}
 
 
 def perform_forgejo_action(
@@ -1158,6 +1354,229 @@ def _load_conversation_names() -> Dict[str, str]:
     return names
 
 
+_PRICING_TABLE_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _load_pricing_table() -> Dict[str, Any]:
+    global _PRICING_TABLE_CACHE
+    if _PRICING_TABLE_CACHE is not None:
+        return _PRICING_TABLE_CACHE
+    pricing_path = PLUGIN_ROOT / "config" / "pricing.json"
+    if pricing_path.is_file():
+        try:
+            data = json.loads(pricing_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(data, dict) and isinstance(data.get("models"), dict):
+                _PRICING_TABLE_CACHE = data["models"]
+                return _PRICING_TABLE_CACHE
+        except Exception as exc:
+            logger.debug("Could not load config/pricing.json: %s", exc)
+    _PRICING_TABLE_CACHE = {}
+    return _PRICING_TABLE_CACHE
+
+
+def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
+    """Match an Antigravity Gemini model ID to a Google AI Studio pricing entry.
+    Returns None for non-Gemini or unrecognized models (UI displays N/A).
+    """
+    m = (model_id or "").strip().lower()
+    if m.startswith("models/"):
+        m = m[len("models/"):]
+    if not m or "gemini" not in m:
+        return None
+    models = _load_pricing_table()
+    if m in models:
+        return models[m]
+    if "gemini-2.5-flash-lite" in m or "2.5-flash-lite" in m:
+        return models.get("gemini-2.5-flash-lite")
+    if "gemini-2.5-flash" in m:
+        return models.get("gemini-2.5-flash")
+    if "gemini-2.5-pro" in m:
+        return models.get("gemini-2.5-pro")
+    if "gemini-2.0-flash-lite" in m:
+        return models.get("gemini-2.0-flash-lite")
+    if "gemini-2.0-flash" in m:
+        return models.get("gemini-2.0-flash")
+    if "gemini-3" in m:
+        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
+    if "gemini-4" in m:
+        if "flash" in m or "hydrogen" in m or "lite" in m:
+            return models.get("gemini-4-flash")
+        return models.get("gemini-4-pro")
+    return None
+
+
+def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -> Dict[str, Any]:
+    """Compute per-entry estimated cost in USD using Google AI Studio Gemini rates."""
+    if not usage_entries:
+        return {
+            "totalUsd": 0.0,
+            "inputUsd": 0.0,
+            "outputUsd": 0.0,
+            "cachedUsd": 0.0,
+            "cacheSavingsUsd": 0.0,
+            "pricingMatched": False,
+            "rateLabel": "",
+        }
+
+    in_usd = 0.0
+    out_usd = 0.0
+    cache_usd = 0.0
+    savings_usd = 0.0
+    matched_any = False
+    unmatched_any = False
+    rate_label = ""
+
+    for model_id, in_tok, out_tok, cache_tok in usage_entries:
+        rate = _match_gemini_pricing(model_id)
+        if not rate:
+            unmatched_any = True
+            continue
+        matched_any = True
+        if rate.get("label"):
+            rate_label = str(rate["label"])
+
+        prompt_total = in_tok + cache_tok
+        threshold = int(rate.get("long_context_threshold") or 0)
+        use_long = threshold > 0 and prompt_total > threshold
+
+        in_rate = float(rate["long_input_per_1m"] if use_long and "long_input_per_1m" in rate else rate["input_per_1m"])
+        out_rate = float(rate["long_output_per_1m"] if use_long and "long_output_per_1m" in rate else rate["output_per_1m"])
+        c_rate = float(rate["long_cached_per_1m"] if use_long and "long_cached_per_1m" in rate else rate.get("cached_per_1m", in_rate * 0.25))
+
+        in_usd += (in_tok / 1_000_000.0) * in_rate
+        out_usd += (out_tok / 1_000_000.0) * out_rate
+        cache_usd += (cache_tok / 1_000_000.0) * c_rate
+        if cache_tok > 0 and in_rate > c_rate:
+            savings_usd += (cache_tok / 1_000_000.0) * (in_rate - c_rate)
+
+    pricing_matched = matched_any and not unmatched_any
+    total_usd = in_usd + out_usd + cache_usd
+    return {
+        "totalUsd": round(total_usd, 6),
+        "inputUsd": round(in_usd, 6),
+        "outputUsd": round(out_usd, 6),
+        "cachedUsd": round(cache_usd, 6),
+        "cacheSavingsUsd": round(savings_usd, 6),
+        "pricingMatched": pricing_matched,
+        "rateLabel": rate_label,
+    }
+
+
+_TRANSCRIPT_META_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+
+
+def _scan_transcript_full_meta(
+    conv_id: str,
+    transcript: Path,
+    mtime: float,
+    size: int,
+) -> Dict[str, Any]:
+    """Full-transcript extraction of skills, agents, subagents, swarm state, and per-entry token/model usage.
+    Cached by (mtime, size) so unchanged transcripts cost ~0ms on subsequent polls.
+    """
+    cached = _TRANSCRIPT_META_CACHE.get(conv_id)
+    if cached and cached[0] == mtime and cached[1] == size:
+        return cached[2]
+
+    skills: List[str] = []
+    custom_agents: List[str] = []
+    subagents: List[Dict[str, str]] = []
+    seen_sub_keys: set = set()
+    is_swarm = False
+    lead_model = ""
+    total_in = 0
+    total_out = 0
+    total_cached = 0
+    usage_entries: List[Tuple[str, int, int, int]] = []
+
+    try:
+        with transcript.open("r", encoding="utf-8", errors="replace") as f:
+            for raw_ln in f:
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                try:
+                    entry = json.loads(ln)
+                except Exception:
+                    continue
+
+                etype = str(entry.get("type", ""))
+                em = str(entry.get("model") or "").strip()
+                if em:
+                    lead_model = em
+
+                in_tok = entry.get("input_tokens") if isinstance(entry.get("input_tokens"), int) else 0
+                out_tok = entry.get("output_tokens") if isinstance(entry.get("output_tokens"), int) else 0
+                cache_tok = entry.get("cache_read_tokens") if isinstance(entry.get("cache_read_tokens"), int) else 0
+                if in_tok or out_tok or cache_tok:
+                    total_in += in_tok
+                    total_out += out_tok
+                    total_cached += cache_tok
+                    usage_entries.append((em or lead_model, in_tok, out_tok, cache_tok))
+
+                if etype == "USER_INPUT":
+                    content_str = str(entry.get("content", ""))
+                    if re.search(r"(?:^|\s)/swarm\b", content_str):
+                        is_swarm = True
+
+                tool_calls = entry.get("tool_calls")
+                if not isinstance(tool_calls, list):
+                    continue
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name", ""))
+                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+
+                    if tname == "swarm":
+                        is_swarm = True
+                    elif tname in ("read_file", "view_file"):
+                        p = _strip_quotes(args.get("Path") or args.get("AbsolutePath") or "")
+                        if p:
+                            p_norm = p.replace("\\", "/")
+                            if p_norm.endswith("/SKILL.md"):
+                                parts = [seg for seg in p_norm.split("/") if seg]
+                                if len(parts) >= 2:
+                                    slug = parts[-2]
+                                    if slug and slug not in skills:
+                                        skills.append(slug)
+                            else:
+                                m_ag = re.search(r"(?:^|/)(?:\.agent/)?agents/([^/]+)\.md$", p_norm)
+                                if m_ag:
+                                    aname = m_ag.group(1).strip()
+                                    if aname and aname not in custom_agents:
+                                        custom_agents.append(aname)
+                    elif tname == "define_subagent":
+                        aname = _strip_quotes(args.get("Name", "")).strip()
+                        if aname and aname not in custom_agents:
+                            custom_agents.append(aname)
+                    elif tname == "invoke_subagent":
+                        st = _strip_quotes(args.get("TypeName", "")).strip() or "subagent"
+                        sr = _strip_quotes(args.get("Role", "")).strip() or st
+                        sm = _strip_quotes(args.get("Model", "")).strip()
+                        key = (st.lower(), sr.lower())
+                        if key not in seen_sub_keys:
+                            seen_sub_keys.add(key)
+                            item: Dict[str, str] = {"type": st, "role": sr}
+                            if sm and sm != "inherit":
+                                item["model"] = sm
+                            subagents.append(item)
+    except Exception as exc:
+        logger.debug("Full transcript meta scan failed for %s: %s", conv_id, exc)
+
+    meta = {
+        "skills": skills,
+        "customAgents": custom_agents,
+        "subagents": subagents,
+        "isSwarm": is_swarm,
+        "leadModel": lead_model,
+        "tokens": {"input": total_in, "output": total_out, "cached": total_cached},
+        "usageEntries": usage_entries,
+    }
+    _TRANSCRIPT_META_CACHE[conv_id] = (mtime, size, meta)
+    return meta
+
+
 def _inspect_conversation(
     conv_dir: Path,
     now: float,
@@ -1171,8 +1590,11 @@ def _inspect_conversation(
     try:
         st = transcript.stat()
         mtime = st.st_mtime
+        size = st.st_size
     except OSError:
         return None
+
+    full_meta = _scan_transcript_full_meta(conv_dir.name, transcript, mtime, size)
 
     first_line, tail_lines = _read_tail_lines(transcript)
     entries: List[Dict[str, Any]] = []
@@ -1384,6 +1806,13 @@ def _inspect_conversation(
     if not conv_name:
         conv_name = (initial_prompt[:72] + ("…" if len(initial_prompt) > 72 else "")) if initial_prompt else f"Conversation {conv_id[:8].upper()}"
 
+    final_model = model_name or full_meta.get("leadModel") or "unknown"
+    final_tokens = full_meta.get("tokens") or {
+        "input": total_input_tokens,
+        "output": total_output_tokens,
+        "cached": total_cached_tokens,
+    }
+
     return {
         "id": conv_id,
         "shortId": conv_id[:8].upper(),
@@ -1397,18 +1826,19 @@ def _inspect_conversation(
         "state": state,
         "task": current_task,
         "prompt": initial_prompt or "Untitled operation",
-        "model": model_name or "unknown",
+        "model": final_model,
+        "leadModel": full_meta.get("leadModel") or final_model,
+        "isSwarm": bool(full_meta.get("isSwarm")),
+        "skills": full_meta.get("skills") or [],
+        "customAgents": full_meta.get("customAgents") or [],
         "steps": latest_steps,
         "stepCount": step_count,
         "lastTool": latest_tool_summary or latest_tool or "",
-        "subagents": subagents,
+        "subagents": full_meta.get("subagents") or [],
         "artifacts": artifacts[:20],
         "artifactCount": len(artifacts),
-        "tokens": {
-            "input": total_input_tokens,
-            "output": total_output_tokens,
-            "cached": total_cached_tokens,
-        },
+        "tokens": final_tokens,
+        "cost": _compute_conversation_cost(full_meta.get("usageEntries") or []),
         "ageSeconds": round(age_seconds, 1),
         "updatedAt": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
     }
@@ -1458,12 +1888,41 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
                 logger.exception(msg)
                 errors.append(msg)
 
+    proj_costs: Dict[str, Dict[str, Any]] = {}
+    for a in agents:
+        proj = str(a.get("project") or "Global / Unassigned")
+        c = a.get("cost") or {}
+        bucket = proj_costs.setdefault(
+            proj,
+            {"project": proj, "totalUsd": 0.0, "conversationCount": 0, "hasUnmatched": False},
+        )
+        bucket["conversationCount"] += 1
+        if c.get("pricingMatched"):
+            bucket["totalUsd"] += float(c.get("totalUsd") or 0.0)
+        else:
+            bucket["hasUnmatched"] = True
+
+    cost_by_project = sorted(
+        (
+            {
+                "project": v["project"],
+                "totalUsd": round(v["totalUsd"], 4),
+                "conversationCount": v["conversationCount"],
+                "hasUnmatched": v["hasUnmatched"],
+            }
+            for v in proj_costs.values()
+        ),
+        key=lambda x: (-x["totalUsd"], -x["conversationCount"], x["project"].lower()),
+    )
+
     summary = {
         "total": len(agents),
         "active": sum(1 for a in agents if a["state"] == "ACTIVE"),
         "standby": sum(1 for a in agents if a["state"] == "STANDBY"),
         "idle": sum(1 for a in agents if a["state"] == "IDLE"),
         "error": sum(1 for a in agents if a["state"] == "ERROR"),
+        "totalCostUsd": round(sum(p["totalUsd"] for p in cost_by_project), 4),
+        "costByProject": cost_by_project,
     }
 
     if state_filter == "active":
@@ -1587,6 +2046,115 @@ def open_target(
     }
 
 
+TEXT_ARTIFACT_EXTS = {
+    ".md", ".markdown", ".txt", ".log", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".htm", ".css", ".scss",
+    ".sh", ".bash", ".zsh", ".sql", ".xml", ".csv", ".tsv", ".env", ".rs", ".go", ".c", ".cpp", ".h", ".hpp",
+}
+IMAGE_ARTIFACT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+
+
+def _resolve_safe_artifact(conv_id: str, artifact_path: str) -> Tuple[Optional[Path], str]:
+    if not conv_id or not artifact_path:
+        return None, "Conversation ID and artifact path are required."
+    try:
+        conv_root = (BRAIN_DIR / conv_id).resolve()
+        target = Path(artifact_path).resolve()
+        target.relative_to(conv_root)
+    except Exception:
+        return None, "Invalid artifact path (outside conversation directory)."
+    if not target.is_file():
+        return None, f"Artifact not found: {target.name}"
+    return target, ""
+
+
+def read_artifact(conv_id: str, artifact_path: str) -> Dict[str, Any]:
+    target, err = _resolve_safe_artifact(conv_id, artifact_path)
+    if not target:
+        return {"ok": False, "error": err}
+
+    ext = target.suffix.lower()
+    mime, _ = mimetypes.guess_type(str(target))
+    if not mime:
+        if ext == ".md":
+            mime = "text/markdown"
+        elif ext == ".json":
+            mime = "application/json"
+        elif ext in TEXT_ARTIFACT_EXTS:
+            mime = "text/plain"
+        else:
+            mime = "application/octet-stream"
+
+    try:
+        size_bytes = target.stat().st_size
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    is_text = ext in TEXT_ARTIFACT_EXTS or mime.startswith("text/") or mime in ("application/json", "application/xml")
+    is_image = ext in IMAGE_ARTIFACT_EXTS or mime.startswith("image/")
+    max_bytes = 2 * 1024 * 1024 if is_text else 5 * 1024 * 1024
+
+    if size_bytes > max_bytes:
+        return {
+            "ok": True,
+            "name": target.name,
+            "path": str(target),
+            "mimeType": mime,
+            "sizeBytes": size_bytes,
+            "encoding": "utf-8" if is_text else "base64",
+            "content": "",
+            "tooLarge": True,
+        }
+
+    try:
+        raw = target.read_bytes()
+        if is_text and not is_image:
+            return {
+                "ok": True,
+                "name": target.name,
+                "path": str(target),
+                "mimeType": mime,
+                "sizeBytes": size_bytes,
+                "encoding": "utf-8",
+                "content": raw.decode("utf-8", errors="replace"),
+                "tooLarge": False,
+            }
+        return {
+            "ok": True,
+            "name": target.name,
+            "path": str(target),
+            "mimeType": mime,
+            "sizeBytes": size_bytes,
+            "encoding": "base64",
+            "content": base64.b64encode(raw).decode("ascii"),
+            "tooLarge": False,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Failed reading {target.name}: {exc}"}
+
+
+def save_artifact_to_downloads(conv_id: str, artifact_path: str) -> Dict[str, Any]:
+    target, err = _resolve_safe_artifact(conv_id, artifact_path)
+    if not target:
+        return {"ok": False, "statusMsg": err}
+    downloads_dir = Path.home() / "Downloads"
+    try:
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        dest = downloads_dir / target.name
+        if dest.exists():
+            stem = target.stem
+            suffix = target.suffix
+            idx = 1
+            while dest.exists():
+                dest = downloads_dir / f"{stem} ({idx}){suffix}"
+                idx += 1
+        shutil.copy2(target, dest)
+        return {"ok": True, "savedPath": str(dest), "statusMsg": f"Saved to ~/Downloads/{dest.name}"}
+    except Exception as exc:
+        logger.warning("save_artifact_to_downloads failed: %s", exc)
+        return {"ok": False, "statusMsg": f"Save failed: {exc}"}
+
+
 def send_to_agent(conv_id: str, message: str, project_path: str = "") -> Dict[str, Any]:
     msg = message.strip()
     if not conv_id or not msg:
@@ -1701,15 +2269,36 @@ TOOLS = [
     {
         "name": "forgejo_repo_details",
         "title": "Forgejo repository details",
-        "description": "App-only tool to fetch recent Actions runs, open PRs, and open issues for a Forgejo repository.",
+        "description": "App-only tool to fetch recent Actions runs, dispatchable workflows, open PRs, and open issues for a Forgejo repository.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "owner": {"type": "string"},
                 "repo": {"type": "string"},
                 "host": {"type": "string"},
+                "projectPath": {"type": "string"},
             },
             "required": ["owner", "repo"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "trigger_forgejo_workflow",
+        "title": "Trigger Forgejo workflow_dispatch",
+        "description": "App-only tool to manually dispatch a Forgejo Actions workflow on a selected branch with optional inputs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "owner": {"type": "string"},
+                "repo": {"type": "string"},
+                "workflow": {"type": "string"},
+                "ref": {"type": "string"},
+                "inputs": {"type": "object"},
+                "host": {"type": "string"},
+            },
+            "required": ["owner", "repo", "workflow", "ref"],
         },
         "_meta": {
             "ui": {"visibility": ["app"]},
@@ -1730,6 +2319,38 @@ TOOLS = [
                 "mergeStyle": {"type": "string"},
             },
             "required": ["op"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "read_artifact",
+        "title": "Read conversation artifact",
+        "description": "App-only tool to safely read a conversation artifact for in-app preview or download.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "convId": {"type": "string"},
+                "artifactPath": {"type": "string"},
+            },
+            "required": ["convId", "artifactPath"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "save_artifact_to_downloads",
+        "title": "Save artifact to Downloads",
+        "description": "App-only fallback tool to copy a conversation artifact into ~/Downloads.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "convId": {"type": "string"},
+                "artifactPath": {"type": "string"},
+            },
+            "required": ["convId", "artifactPath"],
         },
         "_meta": {
             "ui": {"visibility": ["app"]},
@@ -1842,12 +2463,30 @@ def handle_request(req: Dict[str, Any]) -> None:
             owner = str(args.get("owner", ""))
             repo = str(args.get("repo", ""))
             host = str(args.get("host", ""))
-            res = get_forgejo_repo_details(owner, repo, host)
+            proj_path = str(args.get("projectPath", ""))
+            res = get_forgejo_repo_details(owner, repo, host, proj_path)
             _send({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
                     "content": [{"type": "text", "text": f"Forgejo details for {owner}/{repo}"}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "trigger_forgejo_workflow":
+            owner = str(args.get("owner", ""))
+            repo = str(args.get("repo", ""))
+            workflow = str(args.get("workflow", ""))
+            ref = str(args.get("ref", ""))
+            inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else None
+            host = str(args.get("host", ""))
+            res = trigger_forgejo_workflow(owner, repo, workflow, ref, inputs, host)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("statusMsg", "")}],
                     "structuredContent": res,
                 },
             })
@@ -1860,6 +2499,32 @@ def handle_request(req: Dict[str, Any]) -> None:
             host = str(args.get("host", ""))
             merge_style = str(args.get("mergeStyle", "merge") or "merge")
             res = perform_forgejo_action(op, owner, repo, index, host, merge_style)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("statusMsg", "")}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "read_artifact":
+            conv_id = str(args.get("convId", ""))
+            artifact_path = str(args.get("artifactPath", ""))
+            res = read_artifact(conv_id, artifact_path)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("name") or res.get("error", "")}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "save_artifact_to_downloads":
+            conv_id = str(args.get("convId", ""))
+            artifact_path = str(args.get("artifactPath", ""))
+            res = save_artifact_to_downloads(conv_id, artifact_path)
             _send({
                 "jsonrpc": "2.0",
                 "id": req_id,

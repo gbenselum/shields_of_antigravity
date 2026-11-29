@@ -166,54 +166,54 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
 
 ## Idea 05: Forgejo `workflow_dispatch` Manual Triggers (Phase 3)
 
-- **Status:** Draft (Pending Clarifications)
+- **Status:** Ready for Implementation
 - **Reference:** Phase 3 in [forgejo_integration_plan.md](file:///home/gabriel/Projects/shields_of_antigravity/docs/forgejo_integration_plan.md#L41-L44)
 - **Target Components:**
   - Backend Forgejo client & MCP tool: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
   - Frontend Forgejo drawer tab & quick action: `renderForgejoDrawerTab()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L845)
+- **Locked Decisions:**
+  - **Confirmation Flow:** Always show a quick **branch selector + Confirm & Run** step before dispatching (prevents accidental triggers on Mobile/Desktop).
+  - **Inputs:** Auto-render input fields if the workflow YAML defines `workflow_dispatch.inputs`, otherwise show just branch + confirm.
 
 ### Implementation Plan
 1. **List Dispatchable Workflows (`bin/shield-server.py`):**
-   - Query Forgejo `GET /api/v1/repos/{owner}/{repo}/actions/workflows` (or inspect `.forgejo/workflows/*.yml` / `.github/workflows/*.yml` locally for `workflow_dispatch:` + optional `inputs:`).
+   - Query Forgejo `GET /api/v1/repos/{owner}/{repo}/actions/workflows` (and optionally inspect local `.forgejo/workflows/*.yml` / `.github/workflows/*.yml` for `workflow_dispatch:` + `inputs:`).
    - Return available workflows (name, filename, default branch, and any `workflow_dispatch` inputs) in the Forgejo details payload.
 2. **Trigger Endpoint (`bin/shield-server.py`):**
    - Add MCP tool `trigger_forgejo_workflow(owner, repo, workflow, ref, inputs?)` calling:
      `POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches` with `{ "ref": ref, "inputs": inputs }`.
    - Return immediate status + refresh the Actions run list after a short delay so the newly queued run appears live.
 3. **UI Controls (Desktop & Mobile):**
-   - In the **Forgejo Drawer Tab**, add a **"Run Workflow" (`▶`)** section listing dispatchable workflows, branch selector (defaulting to current/default branch), optional input fields if defined, and a confirm-and-run button with live feedback toast.
-   - *(Optional)* Quick-run shortcut button directly on the card or right-click menu for the repo's primary workflow.
-
-### Open Questions
-- [ ] Should triggering a workflow require a quick confirmation (e.g. pick branch / confirm button) to prevent accidental deploys on Mobile, or 1-tap run on the default branch?
-- [ ] Do your Forgejo workflows use `workflow_dispatch` **inputs** (like `environment: prod/staging`), or mostly parameterless triggers?
+   - In the **Forgejo Drawer Tab**, add a **"Run Workflow" (`▶`)** section listing dispatchable workflows.
+   - Clicking a workflow opens an inline **Confirm Panel** (branch picker defaulting to repo default branch, optional input fields if defined, and `Confirm & Run` / `Cancel` buttons) with live toast feedback.
 
 ---
 
-## Idea 06: Desktop Card Navigation & Power-User Shortcuts
+## Idea 06: Unified Desktop & Mobile Card Navigation
 
-- **Status:** Draft (Pending Navigation Model Selection)
+- **Status:** Draft (Pending Mobile + Desktop Navigation Sign-Off)
 - **Target Components:**
-  - Frontend card interactions, drawer navigation & keyboard shortcuts: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
-  - Backend launcher (if terminal jump selected): `open_target()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1550-L1587)
-  - Styles: context menu / focus ring / command palette in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+  - Frontend card interactions, drawer navigation, mobile action sheet & keyboard shortcuts: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Backend launcher (for Desktop terminal jump): `open_target()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1550-L1587)
+  - Styles: context menu, mobile bottom sheet, focus ring, drawer prev/next & command palette in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
 
 ### Context
-Antigravity MCP Apps do not currently expose a native host API to switch the active conversation tab directly. We want a fast, frictionless Desktop navigation model that works around this cleanly today and can seamlessly upgrade if a native switch API lands later.
+Antigravity MCP Apps do not currently expose a native host API to switch the active conversation tab directly. We want a fast, consistent navigation model across **both Desktop and Mobile**.
 
-### Pitched Navigation Models
-1. **Option 1 — Left-Click = Live Follow Drawer + Right-Click = Ops Context Menu (Recommended):**
-   - **Left-click card** → opens the right-side **Live Follow Drawer** immediately (matches Mobile tap; zero friction).
-   - **Right-click card** → custom dark S.H.I.E.L.D. context menu: *Live Follow*, *View Artifacts*, *Copy `conversation://<id>`*, *Open in Terminal (`agy --conversation <id>`)*, *Open Project Folder*, *Run Forgejo Workflow* (when available).
-   - Drawer header includes 1-click **Jump** buttons (`📋 Copy Link` + `⌘ Terminal`).
-2. **Option 2 — Left-Click = Configurable Jump + Right-Click = Live Follow Drawer:**
-   - **Left-click card** → executes user-chosen default jump (`Copy conversation://<id>` with toast, OR launch `agy --conversation <id>` in terminal).
-   - **Right-click card** → opens the **Live Follow Drawer** directly.
-3. **Option 3 — Keyboard-First Ops Layer (Composable with Option 1 or 2):**
-   - `↑/↓` or `j/k` to navigate cards, `Enter` to open Live Follow, `a` for Artifacts, `f` for Forgejo, `c` to copy link, `/` to focus search, `Esc` to close.
-   - **Drawer Prev/Next (`[ / ]` or header arrows):** Flip between agents while keeping the drawer open.
-   - **Quick Command Palette (`Ctrl+K`):** Jump to any conversation, filter by project/skill, or trigger a workflow from anywhere.
+### Proposed Unified Model (Desktop + Mobile Parity)
+1. **Primary Action (Consistent Everywhere):**
+   - **Desktop Left-Click** & **Mobile Tap** on a card → opens the **Live Follow Drawer** immediately.
+2. **Secondary Quick-Actions Menu:**
+   - **Desktop Right-Click** on a card → sleek custom S.H.I.E.L.D. **Context Menu**:
+     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*, *Copy `conversation://<id>`*, *Open in Terminal (`agy --conversation <id>`)*, *Open Project Folder*.
+   - **Mobile `⋯` button (and/or Long-Press)** on a card → native-feeling **Bottom Action Sheet**:
+     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*, *Copy `conversation://<id>`* (hides Desktop-only host folder/terminal actions).
+3. **Fast Drawer Switching (Desktop & Mobile):**
+   - **Prev / Next Arrows (`‹` / `›`)** in the drawer header (and optional horizontal swipe on Mobile) to cycle through filtered conversations without closing the drawer.
+   - **Desktop Drawer Header Jump Bar:** 1-click `📋 Copy Link` and `⌘ Terminal` buttons.
+4. **Desktop Power-User Layer:**
+   - **Hotkeys:** `j/k` or `↑/↓` cards, `Enter` drawer, `a` Artifacts tab, `f` Forgejo tab, `c` copy link, `[ / ]` prev/next conversation in drawer, `/` focus search, `Esc` close.
+   - **Command Palette (`Ctrl+K`):** Quick-jump to any conversation, project, skill, or Forgejo workflow.
 
 ### Open Questions
-- [ ] Between **Option 1** (Left-click = Drawer, Right-click = Context Menu) and **Option 2** (Left-click = Jump/Copy/Terminal, Right-click = Drawer), which feels more natural to your daily workflow?
-- [ ] Do you want the **Keyboard / Drawer Prev-Next / `Ctrl+K`** layer (Option 3) bundled in too?
+- [ ] Does this unified **Desktop (Left-click Drawer + Right-click Menu + Hotkeys) + Mobile (Tap Drawer + `⋯`/Long-press Bottom Sheet + Prev/Next)** model feel right to lock **Idea 06**?

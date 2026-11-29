@@ -3,6 +3,8 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { galaga } from './galaga';
+import { renderMarkdown } from './markdown';
 
 declare const __GAUNTLET_ICON__: string;
 declare const __WRENCH_ICON__: string;
@@ -47,15 +49,58 @@ interface ForgejoNotification {
   updatedAt: string;
 }
 
+interface ForgejoWorkflowInput {
+  name: string;
+  description?: string;
+  default?: string;
+  required?: boolean;
+  type?: string;
+  options?: string[];
+}
+
+interface ForgejoWorkflow {
+  id: string;
+  filename: string;
+  name: string;
+  defaultBranch?: string;
+  inputs?: ForgejoWorkflowInput[];
+}
+
 interface ForgejoRepoDetails {
   ok: boolean;
   owner: string;
   repo: string;
   webUrl?: string;
+  defaultBranch?: string;
+  branches?: string[];
+  workflows?: ForgejoWorkflow[];
   runs: Array<{ id: number; runNumber: number; name: string; status: string; branch: string; url: string; updatedAt: string }>;
   pulls: Array<{ number: number; title: string; user: string; head: string; base: string; mergeable: boolean; url: string }>;
   issues: Array<{ number: number; title: string; user: string; labels: string[]; url: string }>;
   error?: string;
+}
+
+interface SubagentInfo {
+  type: string;
+  role: string;
+  model?: string;
+}
+
+interface CostInfo {
+  totalUsd: number;
+  inputUsd: number;
+  outputUsd: number;
+  cachedUsd: number;
+  cacheSavingsUsd: number;
+  pricingMatched: boolean;
+  rateLabel?: string;
+}
+
+interface ProjectCostSummary {
+  project: string;
+  totalUsd: number;
+  conversationCount: number;
+  hasUnmatched?: boolean;
 }
 
 interface AgentInfo {
@@ -72,13 +117,18 @@ interface AgentInfo {
   task: string;
   prompt: string;
   model: string;
+  leadModel?: string;
+  isSwarm?: boolean;
+  skills?: string[];
+  customAgents?: string[];
   steps: StepItem[];
   stepCount: number;
   lastTool: string;
-  subagents: string[];
+  subagents: Array<string | SubagentInfo>;
   artifacts?: ArtifactItem[];
   artifactCount?: number;
   tokens: { input: number; output: number; cached?: number };
+  cost?: CostInfo;
   ageSeconds: number;
   updatedAt: string;
 }
@@ -94,6 +144,8 @@ interface TelemetryPayload {
     standby: number;
     idle: number;
     error: number;
+    totalCostUsd?: number;
+    costByProject?: ProjectCostSummary[];
   };
   forgejo?: {
     configured: boolean;
@@ -118,6 +170,7 @@ interface FeedEvent {
 
 let currentData: TelemetryPayload | null = null;
 let selectedFilter: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR' = 'ALL';
+let selectedProjectFilter = '';
 let searchQuery = '';
 let autoRefresh = true;
 let isRefreshing = false;
@@ -133,7 +186,25 @@ let showNotifications = false;
 let forgejoDetails: ForgejoRepoDetails | null = null;
 let forgejoDetailsKey = '';
 let forgejoDetailsLoading = false;
+interface ArtifactPreview {
+  ok: boolean;
+  name: string;
+  path: string;
+  mimeType: string;
+  sizeBytes: number;
+  encoding: 'utf-8' | 'base64';
+  content: string;
+  tooLarge?: boolean;
+  error?: string;
+}
+
+let activeArtifact: ArtifactPreview | null = null;
+let artifactLoading = false;
+let artifactImageZoomed = false;
 let forgejoActionBusy = false;
+let selectedDispatchWorkflow: string | null = null;
+let dispatchBranch = 'main';
+let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 
@@ -194,43 +265,83 @@ function formatTokens(n: number | undefined): string {
   return String(val);
 }
 
-function renderRadar(agents: AgentInfo[]): string {
-  const blips = agents.slice(0, 18).map((a, idx) => {
-    const angle = (idx * 137.5 * Math.PI) / 180;
-    const radius = a.state === 'ACTIVE' ? 24 + (idx % 3) * 10 : a.state === 'STANDBY' ? 48 + (idx % 2) * 8 : 64;
-    const x = 80 + Math.cos(angle) * radius;
-    const y = 80 + Math.sin(angle) * radius;
-    const color =
-      a.state === 'ACTIVE' ? '#10b981' :
-      a.state === 'ERROR' ? '#ef4444' :
-      a.state === 'STANDBY' ? '#f59e0b' : '#64748b';
-    const r = a.state === 'ACTIVE' || a.state === 'ERROR' ? 4 : 2.8;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${color}">
-      <title>${esc(a.project)} — ${esc(a.state)}: ${esc(a.task)}</title>
-    </circle>`;
-  }).join('');
+function formatUsd(usd: number | undefined): string {
+  const v = Number(usd || 0);
+  if (v <= 0) return '$0.00';
+  if (v < 0.005) return '<$0.01';
+  if (v < 1) return `~$${v.toFixed(2)}`;
+  return `~$${v.toFixed(2)}`;
+}
+
+function renderTokenMeter(agent: AgentInfo, detailed = false): string {
+  const tin = Number(agent.tokens?.input || 0);
+  const tout = Number(agent.tokens?.output || 0);
+  const tcache = Number(agent.tokens?.cached || 0);
+  const total = tin + tout + tcache;
+  const denom = Math.max(1, total);
+  const pIn = Math.round((tin / denom) * 1000) / 10;
+  const pOut = Math.round((tout / denom) * 1000) / 10;
+  const pCache = Math.max(0, Math.round((100 - pIn - pOut) * 10) / 10);
+  const cacheHitPct = tin + tcache > 0 ? Math.round((tcache / (tin + tcache)) * 100) : 0;
+
+  const cost = agent.cost;
+  const matched = Boolean(cost?.pricingMatched);
+  const costText = matched ? formatUsd(cost?.totalUsd) : 'N/A';
+  const costTooltip = matched
+    ? `Estimated Google AI Studio cost (${cost?.rateLabel || agent.model}): In $${(cost?.inputUsd || 0).toFixed(4)} · Out $${(cost?.outputUsd || 0).toFixed(4)} · Cached $${(cost?.cachedUsd || 0).toFixed(4)}${(cost?.cacheSavingsUsd || 0) > 0.0001 ? ` (Saved $${(cost?.cacheSavingsUsd || 0).toFixed(4)} via cache)` : ''}`
+    : `No matched Google AI Studio (Gemini) rate for model: ${agent.model || 'unknown'}`;
 
   return `
+    <div class="token-meter" title="${esc(costTooltip)}">
+      <div class="token-meter-head">
+        <span class="token-meter-total">
+          <span>${formatTokens(total)} tok</span>
+          ${cacheHitPct > 0 ? `<span class="cache-hit-tag">${cacheHitPct}% cache</span>` : ''}
+        </span>
+        <span class="cost-pill ${matched ? '' : 'na'}">${esc(costText)}</span>
+      </div>
+      <div class="token-bar" aria-hidden="true">
+        ${total > 0 ? `<div class="token-seg-in" style="width:${pIn}%"></div><div class="token-seg-out" style="width:${pOut}%"></div><div class="token-seg-cached" style="width:${pCache}%"></div>` : ''}
+      </div>
+      <div class="token-meter-vals">
+        <div class="tm-cell" title="Input: ${tin.toLocaleString()}"><span class="tm-lbl">In</span><span class="tm-val in">${formatTokens(tin)}</span></div>
+        <div class="tm-cell" title="Output: ${tout.toLocaleString()}"><span class="tm-lbl">Out</span><span class="tm-val out">${formatTokens(tout)}</span></div>
+        <div class="tm-cell" title="Cached: ${tcache.toLocaleString()}"><span class="tm-lbl">Cache</span><span class="tm-val cached">${formatTokens(tcache)}</span></div>
+      </div>
+      ${detailed && matched && cost ? `
+        <div class="cost-breakdown-row">
+          <span>In $${cost.inputUsd.toFixed(4)}</span>
+          <span>Out $${cost.outputUsd.toFixed(4)}</span>
+          <span>Cache $${cost.cachedUsd.toFixed(4)}</span>
+          ${cost.cacheSavingsUsd > 0.0001 ? `<span style="color:var(--active)">Saved $${cost.cacheSavingsUsd.toFixed(4)}</span>` : ''}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderProjectCostStrip(costByProject: ProjectCostSummary[] | undefined, totalCostUsd: number | undefined): string {
+  if (!costByProject || costByProject.length === 0) return '';
+  const visible = costByProject.slice(0, 8);
+  return `
+    <section class="project-cost-strip" aria-label="Estimated cost by project">
+      <span class="project-cost-label">EST. SPEND (${formatUsd(totalCostUsd)})</span>
+      ${visible.map((p) => `
+        <button class="project-cost-pill ${selectedProjectFilter === p.project ? 'selected' : ''}" data-project-filter="${esc(p.project)}" title="${p.conversationCount} conversation(s)${p.hasUnmatched ? ' · includes N/A models' : ''}">
+          <span>◈ ${esc(p.project)}</span>
+          <span class="project-cost-usd">${p.totalUsd > 0 ? formatUsd(p.totalUsd) : (p.hasUnmatched ? 'N/A' : '$0.00')}</span>
+        </button>
+      `).join('')}
+      ${selectedProjectFilter ? `<button class="btn" style="padding:3px 8px;font-size:10px" id="clearProjectFilterBtn">Clear Project</button>` : ''}
+    </section>
+  `;
+}
+
+function renderRadar(): string {
+  return `
     <div class="radar-card">
-      <svg class="radar-svg" viewBox="0 0 160 160" aria-label="Agent Activity Radar">
-        <defs>
-          <linearGradient id="sweepGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="rgba(56,189,248,0)" />
-            <stop offset="100%" stop-color="rgba(56,189,248,0.38)" />
-          </linearGradient>
-        </defs>
-        <circle cx="80" cy="80" r="72" fill="none" stroke="rgba(56,189,248,0.22)" stroke-width="1" />
-        <circle cx="80" cy="80" r="50" fill="none" stroke="rgba(56,189,248,0.16)" stroke-width="1" />
-        <circle cx="80" cy="80" r="28" fill="none" stroke="rgba(56,189,248,0.16)" stroke-width="1" />
-        <line x1="80" y1="8" x2="80" y2="152" stroke="rgba(56,189,248,0.12)" stroke-width="1" />
-        <line x1="8" y1="80" x2="152" y2="80" stroke="rgba(56,189,248,0.12)" stroke-width="1" />
-        <g class="radar-sweep">
-          <path d="M80,80 L80,8 A72,72 0 0,1 142,44 Z" fill="url(#sweepGrad)" />
-        </g>
-        ${blips}
-        <circle cx="80" cy="80" r="3" fill="#38bdf8" />
-      </svg>
-      <div class="radar-caption">LIVE TELEMETRY SCAN</div>
+      <canvas class="galaga-canvas" id="galagaCanvas" width="156" height="156" aria-label="That man is playing Galaga!"></canvas>
+      <div class="radar-caption">That man is playing Galaga!</div>
     </div>
   `;
 }
@@ -251,6 +362,64 @@ function renderSteps(steps: StepItem[]): string {
       <div class="step-list">${items}</div>
     </div>
   `;
+}
+
+function formatModelLabel(raw: string | undefined): string {
+  if (!raw || raw === 'unknown') return '';
+  return raw
+    .replace(/^models\//, '')
+    .split('-')
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+    .join(' ')
+    .trim();
+}
+
+function normalizeSubagents(subs: Array<string | SubagentInfo> | undefined): SubagentInfo[] {
+  if (!Array.isArray(subs)) return [];
+  return subs.map((s) =>
+    typeof s === 'string' ? { type: 'subagent', role: s } : { type: s.type || 'subagent', role: s.role || s.type || 'worker', model: s.model },
+  );
+}
+
+function renderAgentAndSkillBadges(agent: AgentInfo, compact = false, full = false): string {
+  const parts: string[] = [];
+  const lead = formatModelLabel(agent.leadModel || agent.model);
+
+  if (agent.isSwarm) {
+    parts.push(`<span class="badge-swarm" title="Swarm mode · Lead model: ${esc(agent.leadModel || agent.model)}">❖ SWARM${lead ? ` · ${esc(lead)}` : ''}</span>`);
+  } else {
+    if (lead) {
+      parts.push(`<span class="badge-model" title="Model: ${esc(agent.model)}">◆ ${esc(lead)}</span>`);
+    }
+    const customs = agent.customAgents || [];
+    const visibleCustom = compact && !full ? customs.slice(0, 1) : customs;
+    for (const ca of visibleCustom) {
+      parts.push(`<span class="badge-custom-agent" title="Custom agent: ${esc(ca)}">@${esc(ca)}</span>`);
+    }
+    if (!compact || full) {
+      const subs = normalizeSubagents(agent.subagents);
+      const visibleSubs = full ? subs : subs.slice(0, 2);
+      for (const s of visibleSubs) {
+        const label = s.type && s.role && s.type.toLowerCase() !== s.role.toLowerCase() ? `${s.type} · ${s.role}` : s.role;
+        parts.push(`<span class="chip" title="Subagent: ${esc(label)}${s.model ? ` (${esc(s.model)})` : ''}">SUB: ${esc(label)}</span>`);
+      }
+      if (!full && subs.length > 2) {
+        parts.push(`<span class="badge-more">+${subs.length - 2} sub</span>`);
+      }
+    }
+  }
+
+  const skills = agent.skills || [];
+  const maxSkills = full ? skills.length : compact ? 2 : 4;
+  for (const sk of skills.slice(0, maxSkills)) {
+    parts.push(`<span class="badge-skill" title="Loaded skill: ${esc(sk)}">⚡ ${esc(sk)}</span>`);
+  }
+  if (skills.length > maxSkills) {
+    parts.push(`<span class="badge-more" title="${esc(skills.slice(maxSkills).join(', '))}">+${skills.length - maxSkills}</span>`);
+  }
+
+  if (parts.length === 0) return '';
+  return `<div class="${compact ? 'm-meta-badges' : 'meta-badges'}">${parts.join('')}</div>`;
 }
 
 function renderMobileCard(agent: AgentInfo): string {
@@ -281,8 +450,10 @@ function renderMobileCard(agent: AgentInfo): string {
         <span class="m-age">${formatAge(agent.ageSeconds)}</span>
       </div>
       <div class="m-conv-name">${esc(convName)}</div>
+      ${renderAgentAndSkillBadges(agent, true)}
       <div class="m-card-meta">
         <span class="m-project">◈ ${esc(agent.project)}</span>
+        ${agent.cost?.pricingMatched ? `<span class="m-cost-pill">${esc(formatUsd(agent.cost.totalUsd))}</span>` : ''}
         ${fjBadges}
         <span class="m-chevron" aria-hidden="true">›</span>
       </div>
@@ -294,8 +465,8 @@ function renderMobileCard(agent: AgentInfo): string {
 function renderCard(agent: AgentInfo): string {
   const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
   const convName = getConversationName(agent);
-  const subagentChips = agent.subagents.map((s) => `<span class="chip">SUB: ${esc(s)}</span>`).join('');
   const toolChip = agent.lastTool ? `<span class="chip">TOOL: ${esc(agent.lastTool)}</span>` : '';
+  const metaBadges = renderAgentAndSkillBadges(agent, false);
 
   const forge = agent.forge;
   const isForgejo = forge?.provider === 'forgejo';
@@ -349,6 +520,7 @@ function renderCard(agent: AgentInfo): string {
       </div>
 
       <div class="conv-name" title="${esc(convName)}">${esc(convName)}</div>
+      ${metaBadges}
 
       <div class="task-box">
         <div class="task-label">Current Task</div>
@@ -358,22 +530,9 @@ function renderCard(agent: AgentInfo): string {
 
       ${renderSteps(agent.steps)}
 
-      <div class="token-row">
-        <div class="tok" title="Input tokens: ${(agent.tokens?.input || 0).toLocaleString()}">
-          <span class="tok-label">In</span>
-          <span class="tok-val in">${formatTokens(agent.tokens?.input)}</span>
-        </div>
-        <div class="tok" title="Output tokens: ${(agent.tokens?.output || 0).toLocaleString()}">
-          <span class="tok-label">Out</span>
-          <span class="tok-val out">${formatTokens(agent.tokens?.output)}</span>
-        </div>
-        <div class="tok" title="Cached tokens: ${(agent.tokens?.cached || 0).toLocaleString()}">
-          <span class="tok-label">Cached</span>
-          <span class="tok-val cached">${formatTokens(agent.tokens?.cached)}</span>
-        </div>
-      </div>
+      ${renderTokenMeter(agent, false)}
 
-      ${subagentChips || toolChip ? `<div class="chips">${toolChip}${subagentChips}</div>` : ''}
+      ${toolChip ? `<div class="chips">${toolChip}</div>` : ''}
 
       <div class="card-foot">
         <span>#${esc(agent.shortId)} · ${agent.stepCount}s · ${formatAge(agent.ageSeconds)}</span>
@@ -409,14 +568,28 @@ function render(): void {
   const q = searchQuery.trim().toLowerCase();
   const filtered = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
+    if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
     if (!q) return true;
-    return (
-      getConversationName(a).toLowerCase().includes(q) ||
-      a.project.toLowerCase().includes(q) ||
-      a.task.toLowerCase().includes(q) ||
-      a.prompt.toLowerCase().includes(q) ||
-      a.shortId.toLowerCase().includes(q)
-    );
+    const subText = normalizeSubagents(a.subagents)
+      .map((s) => `${s.type} ${s.role} ${s.model || ''}`)
+      .join(' ');
+    const haystack = [
+      getConversationName(a),
+      a.project,
+      a.task,
+      a.prompt,
+      a.shortId,
+      a.model,
+      a.leadModel || '',
+      formatModelLabel(a.leadModel || a.model),
+      a.isSwarm ? 'swarm' : '',
+      ...(a.skills || []),
+      ...(a.customAgents || []),
+      subText,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
   });
 
   const timeStr = new Date(timestamp).toLocaleTimeString();
@@ -571,7 +744,7 @@ function render(): void {
         ${errorPanelHtml}
 
         <section class="overview">
-          ${renderRadar(agents)}
+          ${renderRadar()}
           <div class="stats-grid">
             <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
               <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
@@ -596,6 +769,8 @@ function render(): void {
           </div>
         </section>
 
+        ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
+
         <section class="toolbar">
           <div class="tabs">
             ${(['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'] as const).map((f) => `
@@ -604,7 +779,7 @@ function render(): void {
               </button>
             `).join('')}
           </div>
-          <input class="search" id="searchInput" type="search" placeholder="Filter by conversation, project, task, or ID…" value="${esc(searchQuery)}" />
+          <input class="search" id="searchInput" type="search" placeholder="Filter by conversation, project, skill, model, swarm, or ID…" value="${esc(searchQuery)}" />
         </section>
 
         <main class="grid">
@@ -613,6 +788,16 @@ function render(): void {
       </div>
       ${renderDrawer(false)}
     `;
+  }
+
+  if (mobile) {
+    galaga.stop();
+  } else {
+    galaga.updateAgents(agents);
+    const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
+    if (galagaCanvas) {
+      galaga.mount(galagaCanvas);
+    }
   }
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
@@ -756,6 +941,58 @@ function render(): void {
     });
   });
 
+  document.querySelectorAll('[data-select-workflow]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wfId = el.getAttribute('data-select-workflow') || '';
+      if (selectedDispatchWorkflow === wfId) {
+        selectedDispatchWorkflow = null;
+      } else {
+        selectedDispatchWorkflow = wfId;
+        const wf = (forgejoDetails?.workflows || []).find((w) => w.filename === wfId);
+        dispatchBranch = wf?.defaultBranch || forgejoDetails?.defaultBranch || 'main';
+        dispatchInputs = {};
+        for (const inp of wf?.inputs || []) {
+          dispatchInputs[inp.name] = inp.default ?? '';
+        }
+      }
+      render();
+    });
+  });
+
+  document.getElementById('wfCancelBtn')?.addEventListener('click', () => {
+    selectedDispatchWorkflow = null;
+    render();
+  });
+
+  const wfBranchEl = document.getElementById('wfBranchSelect') as HTMLSelectElement | HTMLInputElement | null;
+  if (wfBranchEl) {
+    wfBranchEl.addEventListener('change', () => {
+      dispatchBranch = wfBranchEl.value;
+    });
+  }
+
+  document.querySelectorAll('[data-wf-input]').forEach((el) => {
+    const evName = el.tagName === 'SELECT' || (el as HTMLInputElement).type === 'checkbox' ? 'change' : 'input';
+    el.addEventListener(evName, () => {
+      const key = el.getAttribute('data-wf-input') || '';
+      if (!key) return;
+      if ((el as HTMLInputElement).type === 'checkbox') {
+        dispatchInputs[key] = (el as HTMLInputElement).checked ? 'true' : 'false';
+      } else {
+        dispatchInputs[key] = (el as HTMLInputElement | HTMLSelectElement).value;
+      }
+    });
+  });
+
+  document.getElementById('wfConfirmForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    if (agent && selectedDispatchWorkflow) {
+      void runForgejoWorkflowDispatch(agent, selectedDispatchWorkflow, dispatchBranch, dispatchInputs);
+    }
+  });
+
   document.querySelectorAll('[data-open-url]').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -769,14 +1006,45 @@ function render(): void {
   document.querySelectorAll('[data-artifact-path]').forEach((el) => {
     el.addEventListener('click', () => {
       const p = el.getAttribute('data-artifact-path') || '';
-      if (followingAgentId) void openFollow(followingAgentId, false, 'open_artifact', p);
+      if (followingAgentId && p) void openArtifactPreview(followingAgentId, p);
     });
+  });
+
+  document.getElementById('artBackBtn')?.addEventListener('click', () => {
+    activeArtifact = null;
+    artifactImageZoomed = false;
+    render();
+  });
+
+  document.getElementById('artDownloadBtn')?.addEventListener('click', () => {
+    if (followingAgentId && activeArtifact) {
+      void downloadActiveArtifact(followingAgentId, activeArtifact);
+    }
+  });
+
+  document.getElementById('artCopyBtn')?.addEventListener('click', () => {
+    if (activeArtifact) {
+      void copyActiveArtifact(activeArtifact);
+    }
+  });
+
+  document.getElementById('artOpenHostBtn')?.addEventListener('click', () => {
+    if (followingAgentId && activeArtifact) {
+      void openFollow(followingAgentId, false, 'open_artifact', activeArtifact.path);
+    }
+  });
+
+  document.getElementById('artImgPreview')?.addEventListener('click', () => {
+    artifactImageZoomed = !artifactImageZoomed;
+    render();
   });
 
   document.getElementById('closeDrawer')?.addEventListener('click', () => {
     followingAgentId = null;
     followEvents = [];
     followToast = '';
+    activeArtifact = null;
+    artifactImageZoomed = false;
     render();
   });
 
@@ -785,6 +1053,8 @@ function render(): void {
       followingAgentId = null;
       followEvents = [];
       followToast = '';
+      activeArtifact = null;
+      artifactImageZoomed = false;
       render();
     }
   });
@@ -839,6 +1109,19 @@ function render(): void {
       selectedFilter = selectedFilter === target ? 'ALL' : target;
       render();
     });
+  });
+
+  document.querySelectorAll('[data-project-filter]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const proj = el.getAttribute('data-project-filter') || '';
+      selectedProjectFilter = selectedProjectFilter === proj ? '' : proj;
+      render();
+    });
+  });
+
+  document.getElementById('clearProjectFilterBtn')?.addEventListener('click', () => {
+    selectedProjectFilter = '';
+    render();
   });
 }
 
@@ -896,9 +1179,73 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
       `).join('')
     : `<div class="empty" style="padding:10px">No open issues.</div>`;
 
+  const workflows = details.workflows || [];
+  const branches = details.branches && details.branches.length > 0 ? details.branches : [details.defaultBranch || 'main'];
+  const workflowsHtml = workflows.length > 0
+    ? workflows.map((wf) => {
+        const isSelected = selectedDispatchWorkflow === wf.filename;
+        const confirmPanel = isSelected
+          ? `<form class="wf-confirm" id="wfConfirmForm">
+               <div class="wf-field">
+                 <label for="wfBranchSelect">Branch / Ref</label>
+                 <select class="wf-input" id="wfBranchSelect">
+                   ${branches.map((b) => `<option value="${esc(b)}" ${b === dispatchBranch ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+                 </select>
+               </div>
+               ${(wf.inputs || []).map((inp) => {
+                 const val = dispatchInputs[inp.name] ?? inp.default ?? '';
+                 if (inp.type === 'choice' && inp.options && inp.options.length > 0) {
+                   return `<div class="wf-field">
+                     <label>${esc(inp.name)}${inp.required ? ' *' : ''}</label>
+                     ${inp.description ? `<span>${esc(inp.description)}</span>` : ''}
+                     <select class="wf-input" data-wf-input="${esc(inp.name)}">
+                       ${inp.options.map((opt) => `<option value="${esc(opt)}" ${opt === val ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                     </select>
+                   </div>`;
+                 }
+                 if (inp.type === 'boolean') {
+                   const checked = val === 'true';
+                   return `<div class="wf-field" style="flex-direction:row;align-items:center;gap:8px">
+                     <input type="checkbox" data-wf-input="${esc(inp.name)}" ${checked ? 'checked' : ''} />
+                     <label>${esc(inp.name)}${inp.description ? ` — ${esc(inp.description)}` : ''}</label>
+                   </div>`;
+                 }
+                 return `<div class="wf-field">
+                   <label>${esc(inp.name)}${inp.required ? ' *' : ''}</label>
+                   ${inp.description ? `<span>${esc(inp.description)}</span>` : ''}
+                   <input class="wf-input" type="text" data-wf-input="${esc(inp.name)}" value="${esc(val)}" ${inp.required ? 'required' : ''} />
+                 </div>`;
+               }).join('')}
+               <div class="wf-confirm-actions">
+                 <button type="button" class="btn" id="wfCancelBtn">Cancel</button>
+                 <button type="submit" class="btn forgejo-btn" ${forgejoActionBusy ? 'disabled' : ''}>${forgejoActionBusy ? 'Running…' : '▶ Confirm & Run'}</button>
+               </div>
+             </form>`
+          : '';
+        return `
+          <div>
+            <div class="fj-row">
+              <div class="fj-row-main">
+                <div class="fj-row-title">${esc(wf.name)}</div>
+                <div class="fj-row-sub"><span>${esc(wf.filename)}</span>${wf.inputs && wf.inputs.length > 0 ? `<span>${wf.inputs.length} input(s)</span>` : ''}</div>
+              </div>
+              <div class="fj-row-actions">
+                <button class="btn forgejo-btn" data-select-workflow="${esc(wf.filename)}" ${forgejoActionBusy ? 'disabled' : ''}>${isSelected ? 'Close' : '▶ Run'}</button>
+              </div>
+            </div>
+            ${confirmPanel}
+          </div>
+        `;
+      }).join('')
+    : `<div class="empty" style="padding:10px">No dispatchable workflows found.</div>`;
+
   return `
     <div class="fj-panel">
       ${details.error ? `<div class="toast" style="color:var(--error)">⚠ ${esc(details.error)}</div>` : ''}
+      <div class="fj-section">
+        <div class="fj-section-title">▶ Run Workflow (${workflows.length})</div>
+        ${workflowsHtml}
+      </div>
       <div class="fj-section">
         <div class="fj-section-title">${__FORGEJO_ACTIONS_ICON__ || '▶'} Actions Runs (${details.runs.length})</div>
         ${runsHtml}
@@ -913,6 +1260,187 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
       </div>
     </div>
   `;
+}
+
+function renderArtifactViewer(mobile: boolean): string {
+  if (artifactLoading) {
+    return `<div class="art-viewer"><div class="empty">Loading artifact preview…</div></div>`;
+  }
+  const art = activeArtifact;
+  if (!art) return '';
+  if (!art.ok) {
+    return `
+      <div class="art-viewer">
+        <div class="art-viewer-bar">
+          <button class="btn" id="artBackBtn">← Back</button>
+          <span class="art-viewer-name">Error</span>
+        </div>
+        <div class="empty" style="color:var(--error)">${esc(art.error || 'Could not read artifact')}</div>
+      </div>
+    `;
+  }
+
+  const lower = art.name.toLowerCase();
+  const isMd = lower.endsWith('.md') || lower.endsWith('.markdown') || art.mimeType === 'text/markdown';
+  const isImg = art.mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/.test(lower);
+  const isJson = lower.endsWith('.json') || art.mimeType === 'application/json';
+  const sizeKb = `${(art.sizeBytes / 1024).toFixed(1)} KB`;
+
+  let bodyInner = '';
+  if (art.tooLarge) {
+    bodyInner = `
+      <div class="art-binary-card">
+        <div style="font-size:24px">📦</div>
+        <div style="font-weight:700;color:var(--text-0)">${esc(art.name)}</div>
+        <div class="timestamp">${esc(art.mimeType)} · ${sizeKb} (too large for inline preview)</div>
+        <button class="btn active" id="artDownloadBtn">⬇ Save to Downloads</button>
+      </div>
+    `;
+  } else if (isImg && art.encoding === 'base64') {
+    const src = `data:${art.mimeType};base64,${art.content}`;
+    bodyInner = `<img class="art-img ${artifactImageZoomed ? 'zoomed' : ''}" id="artImgPreview" src="${src}" alt="${esc(art.name)}" title="Click to toggle zoom" />`;
+  } else if (isMd && art.encoding === 'utf-8') {
+    bodyInner = `<div class="md-root">${renderMarkdown(art.content)}</div>`;
+  } else if (art.encoding === 'utf-8') {
+    let textOut = art.content;
+    if (isJson) {
+      try {
+        textOut = JSON.stringify(JSON.parse(art.content), null, 2);
+      } catch {
+        // leave raw
+      }
+    }
+    bodyInner = `<pre class="art-code-pre">${esc(textOut)}</pre>`;
+  } else {
+    bodyInner = `
+      <div class="art-binary-card">
+        <div style="font-size:24px">📄</div>
+        <div style="font-weight:700;color:var(--text-0)">${esc(art.name)}</div>
+        <div class="timestamp">${esc(art.mimeType)} · ${sizeKb}</div>
+        <button class="btn active" id="artDownloadBtn">⬇ Download</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="art-viewer">
+      <div class="art-viewer-bar">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <button class="btn" id="artBackBtn">← Back</button>
+          <span class="art-viewer-name" title="${esc(art.name)}">${esc(art.name)}</span>
+          <span class="timestamp">${sizeKb}</span>
+        </div>
+        <div class="art-viewer-actions">
+          <button class="btn" id="artDownloadBtn" title="Download artifact">⬇ Download</button>
+          <button class="btn" id="artCopyBtn" title="Copy content">📋 Copy</button>
+          ${!mobile ? `<button class="btn" id="artOpenHostBtn" title="Open on host OS">↗ Host</button>` : ''}
+        </div>
+      </div>
+      <div class="art-viewer-body">${bodyInner}</div>
+    </div>
+  `;
+}
+
+async function openArtifactPreview(convId: string, artifactPath: string): Promise<void> {
+  artifactLoading = true;
+  activeArtifact = null;
+  artifactImageZoomed = false;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'read_artifact',
+      arguments: { convId, artifactPath },
+    });
+    const sc = res?.structuredContent as unknown as ArtifactPreview | undefined;
+    activeArtifact = sc || {
+      ok: false,
+      name: '',
+      path: artifactPath,
+      mimeType: '',
+      sizeBytes: 0,
+      encoding: 'utf-8',
+      content: '',
+      error: 'Empty response from read_artifact',
+    };
+  } catch (err) {
+    logClientError('read_artifact', err);
+    activeArtifact = {
+      ok: false,
+      name: '',
+      path: artifactPath,
+      mimeType: '',
+      sizeBytes: 0,
+      encoding: 'utf-8',
+      content: '',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    artifactLoading = false;
+    render();
+  }
+}
+
+async function downloadActiveArtifact(convId: string, art: ArtifactPreview): Promise<void> {
+  let browserTriggered = false;
+  if (!art.tooLarge && art.content) {
+    try {
+      let blob: Blob;
+      if (art.encoding === 'base64') {
+        const bin = atob(art.content);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        blob = new Blob([bytes], { type: art.mimeType || 'application/octet-stream' });
+      } else {
+        blob = new Blob([art.content], { type: art.mimeType || 'text/plain;charset=utf-8' });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = art.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      browserTriggered = true;
+    } catch {
+      browserTriggered = false;
+    }
+  }
+
+  // Always offer / fall back to saving to ~/Downloads on host if browser download wasn't triggered or file tooLarge
+  if (!browserTriggered) {
+    try {
+      const res = await app.callServerTool({
+        name: 'save_artifact_to_downloads',
+        arguments: { convId, artifactPath: art.path },
+      });
+      const sc = res?.structuredContent as { statusMsg?: string } | undefined;
+      followToast = sc?.statusMsg || `Saved ${art.name} to ~/Downloads`;
+    } catch (err) {
+      logClientError('save_artifact_to_downloads', err);
+      followToast = `Download failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    render();
+  } else {
+    followToast = `Downloaded ${art.name}`;
+    render();
+  }
+}
+
+async function copyActiveArtifact(art: ArtifactPreview): Promise<void> {
+  const payload = art.encoding === 'utf-8' && art.content ? art.content : art.path;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload);
+      followToast = art.encoding === 'utf-8' ? `Copied ${art.name} to clipboard` : `Copied path: ${art.path}`;
+      render();
+      return;
+    }
+  } catch {
+    // fallback
+  }
+  followToast = `Path: ${art.path}`;
+  render();
 }
 
 function renderDrawer(mobile = false): string {
@@ -954,7 +1482,7 @@ function renderDrawer(mobile = false): string {
 
   const bodyHtml =
     drawerTab === 'artifacts'
-      ? `<div class="artifact-list">${artifactsHtml}</div>`
+      ? (activeArtifact || artifactLoading ? renderArtifactViewer(mobile) : `<div class="artifact-list">${artifactsHtml}</div>`)
       : drawerTab === 'forgejo' && isForgejo
         ? renderForgejoDrawerTab(agent)
         : `<div class="feed">${feedHtml}</div>`;
@@ -973,6 +1501,7 @@ function renderDrawer(mobile = false): string {
                 <span class="m-project">◈ ${esc(agent.project)}</span>
               </div>
               <div class="m-drawer-title">${esc(convName)}</div>
+              ${renderAgentAndSkillBadges(agent, true, true)}
               ${followToast ? `<div class="toast" style="margin-top:6px">${esc(followToast)}</div>` : ''}
             </div>
             <button class="btn m-icon-btn" id="closeDrawer" aria-label="Close">✕</button>
@@ -1000,6 +1529,7 @@ function renderDrawer(mobile = false): string {
           <div>
             <div class="project-badge">◈ ${esc(agent.project)}</div>
             <div class="conv-name" style="margin-top:8px">${esc(convName)}</div>
+            ${renderAgentAndSkillBadges(agent, false, true) ? `<div class="drawer-meta-strip" style="margin-top:8px">${renderAgentAndSkillBadges(agent, false, true)}</div>` : ''}
             ${agent.task && agent.task !== convName ? `<div class="task-text" style="margin-top:4px;font-size:13px;color:var(--text-1)">${esc(agent.task)}</div>` : ''}
             <div class="timestamp" style="margin-top:4px">conversation://${esc(agent.id)}</div>
             ${followToast ? `<div class="toast" style="margin-top:4px">${esc(followToast)}</div>` : ''}
@@ -1018,10 +1548,8 @@ function renderDrawer(mobile = false): string {
             <span>Artifacts (${artifacts.length})</span>
           </button>
           ${isForgejo ? `<button class="btn forgejo-btn ${drawerTab === 'forgejo' ? 'active' : ''}" id="drawerTabForgejo">${__FORGEJO_LOGO__ || ''} Forgejo</button>` : ''}
-          <span class="chip">IN ${formatTokens(agent.tokens?.input)}</span>
-          <span class="chip">OUT ${formatTokens(agent.tokens?.output)}</span>
-          <span class="chip">CACHED ${formatTokens(agent.tokens?.cached)}</span>
         </div>
+        ${renderTokenMeter(agent, true)}
         ${bodyHtml}
         <form class="reply-form" id="replyForm">
           <input class="reply-input" id="replyInput" type="text" placeholder="Send instruction directly to this agent…" value="${esc(replyDraft)}" ${isSending ? 'disabled' : ''} />
@@ -1042,7 +1570,7 @@ async function loadForgejoDetails(agent: AgentInfo): Promise<void> {
   try {
     const res = await app.callServerTool({
       name: 'forgejo_repo_details',
-      arguments: { owner: forge.owner, repo: forge.repo, host: forge.host },
+      arguments: { owner: forge.owner, repo: forge.repo, host: forge.host, projectPath: agent.projectPath || '' },
     });
     const sc = res?.structuredContent as unknown as ForgejoRepoDetails | undefined;
     if (sc) forgejoDetails = sc;
@@ -1050,6 +1578,46 @@ async function loadForgejoDetails(agent: AgentInfo): Promise<void> {
     logClientError('forgejo_repo_details', err);
   } finally {
     forgejoDetailsLoading = false;
+    render();
+  }
+}
+
+async function runForgejoWorkflowDispatch(
+  agent: AgentInfo,
+  workflow: string,
+  ref: string,
+  inputs: Record<string, string>,
+): Promise<void> {
+  const forge = agent.forge;
+  if (!forge || forge.provider !== 'forgejo' || forgejoActionBusy) return;
+  forgejoActionBusy = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'trigger_forgejo_workflow',
+      arguments: {
+        owner: forge.owner,
+        repo: forge.repo,
+        workflow,
+        ref,
+        inputs,
+        host: forge.host,
+      },
+    });
+    const sc = res?.structuredContent as { ok?: boolean; statusMsg?: string } | undefined;
+    followToast = sc?.statusMsg || `Triggered ${workflow} on ${ref}`;
+    if (sc?.ok !== false) {
+      selectedDispatchWorkflow = null;
+    }
+    setTimeout(() => {
+      void loadForgejoDetails(agent);
+      void refreshNow();
+    }, 1500);
+  } catch (err) {
+    logClientError('trigger_forgejo_workflow', err);
+    followToast = `Dispatch failed: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    forgejoActionBusy = false;
     render();
   }
 }
@@ -1232,8 +1800,15 @@ window.addEventListener('resize', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && autoRefresh) {
-    void refreshNow();
+  if (document.hidden) {
+    galaga.stop();
+  } else {
+    if (!isMobileMode()) {
+      galaga.start();
+    }
+    if (autoRefresh) {
+      void refreshNow();
+    }
   }
 });
 
