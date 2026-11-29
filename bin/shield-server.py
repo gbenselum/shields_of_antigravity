@@ -718,19 +718,142 @@ def _get_forgejo_notifications() -> Dict[str, Any]:
     }
 
 
-def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str, Any]:
-    """Fetch detailed Forgejo Actions runs, open PRs, and open issues for the drawer."""
+def _parse_local_dispatch_workflows(project_path: str) -> Dict[str, Dict[str, Any]]:
+    """Lightweight pure-Python parser for local .forgejo/workflows and .github/workflows YAML files
+    to detect workflow_dispatch triggers and their inputs.
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    if not project_path:
+        return found
+    base = Path(project_path)
+    if not base.is_dir():
+        return found
+
+    for rel in (".forgejo/workflows", ".github/workflows"):
+        wf_dir = base / rel
+        if not wf_dir.is_dir():
+            continue
+        for wf_file in sorted(wf_dir.iterdir()):
+            if wf_file.suffix.lower() not in (".yml", ".yaml") or not wf_file.is_file():
+                continue
+            try:
+                text = wf_file.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            if "workflow_dispatch" not in text:
+                continue
+
+            wf_name = wf_file.stem
+            m_name = re.search(r'^\s*name:\s*["\']?([^"\'\n#]+)["\']?', text, re.MULTILINE)
+            if m_name:
+                wf_name = m_name.group(1).strip()
+
+            # Extract inputs block under workflow_dispatch:
+            inputs: List[Dict[str, Any]] = []
+            lines = text.splitlines()
+            in_wd = False
+            wd_indent = -1
+            in_inputs = False
+            inputs_indent = -1
+            cur_input: Optional[Dict[str, Any]] = None
+            cur_input_indent = -1
+            in_options = False
+
+            for ln in lines:
+                stripped = ln.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(ln) - len(ln.lstrip(" "))
+
+                if not in_wd:
+                    if re.match(r"^workflow_dispatch\s*:", stripped):
+                        in_wd = True
+                        wd_indent = indent
+                    continue
+
+                if indent <= wd_indent:
+                    break
+
+                if not in_inputs:
+                    if re.match(r"^inputs\s*:", stripped):
+                        in_inputs = True
+                        inputs_indent = indent
+                    continue
+
+                if indent <= inputs_indent:
+                    break
+
+                if cur_input is None or indent <= cur_input_indent:
+                    m_key = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
+                    if m_key:
+                        cur_input = {
+                            "name": m_key.group(1),
+                            "description": "",
+                            "default": "",
+                            "required": False,
+                            "type": "string",
+                            "options": [],
+                        }
+                        cur_input_indent = indent
+                        in_options = False
+                        inputs.append(cur_input)
+                    continue
+
+                if cur_input is not None:
+                    if in_options and stripped.startswith("- "):
+                        val = _strip_quotes(stripped[2:].strip())
+                        if val:
+                            cur_input["options"].append(val)
+                        continue
+                    in_options = False
+                    m_prop = re.match(r"^(description|default|required|type|options)\s*:\s*(.*)$", stripped)
+                    if m_prop:
+                        pkey, pval = m_prop.group(1), _strip_quotes(m_prop.group(2).strip())
+                        if pkey == "required":
+                            cur_input["required"] = pval.lower() in ("true", "yes", "1")
+                        elif pkey == "options":
+                            in_options = True
+                            if pval.startswith("[") and pval.endswith("]"):
+                                cur_input["options"] = [
+                                    _strip_quotes(x.strip()) for x in pval[1:-1].split(",") if x.strip()
+                                ]
+                                in_options = False
+                        else:
+                            cur_input[pkey] = pval
+
+            found[wf_file.name] = {
+                "id": wf_file.name,
+                "filename": wf_file.name,
+                "name": wf_name,
+                "inputs": inputs,
+            }
+    return found
+
+
+def get_forgejo_repo_details(
+    owner: str,
+    repo: str,
+    host: str = "",
+    project_path: str = "",
+) -> Dict[str, Any]:
+    """Fetch detailed Forgejo Actions runs, dispatchable workflows, open PRs, and open issues for the drawer."""
     if not owner or not repo:
-        return {"ok": False, "error": "owner and repo are required", "runs": [], "pulls": [], "issues": []}
+        return {"ok": False, "error": "owner and repo are required", "runs": [], "pulls": [], "issues": [], "workflows": [], "branches": [], "defaultBranch": "main"}
 
     runs_out: List[Dict[str, Any]] = []
     pulls_out: List[Dict[str, Any]] = []
     issues_out: List[Dict[str, Any]] = []
+    workflows_out: List[Dict[str, Any]] = []
+    branches_out: List[str] = []
+    default_branch = "main"
     errors: List[str] = []
+    base_url = ""
 
-    runs_data, base_url, err_runs = _forgejo_request(
+    runs_data, base_runs, err_runs = _forgejo_request(
         f"/repos/{owner}/{repo}/actions/tasks?limit=10", host_hint=host, timeout=3.5
     )
+    if base_runs:
+        base_url = base_runs
     if isinstance(runs_data, dict):
         for r in (runs_data.get("workflow_runs") or [])[:10]:
             runs_out.append({
@@ -744,6 +867,44 @@ def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str,
             })
     elif err_runs and "404" not in err_runs:
         errors.append(err_runs)
+
+    # Fetch repo metadata (default branch), branches, and dispatchable workflows
+    repo_meta, base_meta, _ = _forgejo_request(f"/repos/{owner}/{repo}", host_hint=host, timeout=3.0)
+    if base_meta:
+        base_url = base_meta
+    if isinstance(repo_meta, dict) and repo_meta.get("default_branch"):
+        default_branch = str(repo_meta["default_branch"])
+
+    br_data, _, _ = _forgejo_request(f"/repos/{owner}/{repo}/branches?limit=20", host_hint=host, timeout=3.0)
+    if isinstance(br_data, list):
+        for br in br_data:
+            bname = str(br.get("name") or "").strip()
+            if bname and bname not in branches_out:
+                branches_out.append(bname)
+    if default_branch not in branches_out:
+        branches_out.insert(0, default_branch)
+
+    local_wfs = _parse_local_dispatch_workflows(project_path)
+    seen_wf_files: set = set()
+    wf_api, _, _ = _forgejo_request(f"/repos/{owner}/{repo}/actions/workflows", host_hint=host, timeout=3.0)
+    if isinstance(wf_api, dict) and isinstance(wf_api.get("workflows"), list):
+        for wf in wf_api["workflows"]:
+            path_str = str(wf.get("path") or wf.get("id") or "")
+            fname = Path(path_str).name if path_str else str(wf.get("id") or "")
+            if not fname:
+                continue
+            seen_wf_files.add(fname)
+            local_match = local_wfs.get(fname)
+            workflows_out.append({
+                "id": fname,
+                "filename": fname,
+                "name": str(wf.get("name") or (local_match["name"] if local_match else fname)),
+                "defaultBranch": default_branch,
+                "inputs": local_match["inputs"] if local_match else [],
+            })
+    for fname, lw in local_wfs.items():
+        if fname not in seen_wf_files:
+            workflows_out.append({**lw, "defaultBranch": default_branch})
 
     pulls_data, base_pr, err_prs = _forgejo_request(
         f"/repos/{owner}/{repo}/pulls?state=open&limit=15", host_hint=host, timeout=3.5
@@ -792,11 +953,44 @@ def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str,
         "owner": owner,
         "repo": repo,
         "webUrl": f"{base_url}/{owner}/{repo}" if base_url else "",
+        "defaultBranch": default_branch,
+        "branches": branches_out,
+        "workflows": workflows_out,
         "runs": runs_out,
         "pulls": pulls_out,
         "issues": issues_out,
         "error": "; ".join(dedup_errors) if dedup_errors else "",
     }
+
+
+def trigger_forgejo_workflow(
+    owner: str,
+    repo: str,
+    workflow: str,
+    ref: str,
+    inputs: Optional[Dict[str, Any]] = None,
+    host: str = "",
+) -> Dict[str, Any]:
+    if not owner or not repo or not workflow or not ref:
+        return {"ok": False, "statusMsg": "owner, repo, workflow, and ref are required"}
+    payload: Dict[str, Any] = {"ref": ref}
+    if inputs and isinstance(inputs, dict):
+        clean_inputs = {str(k): str(v) for k, v in inputs.items() if k}
+        if clean_inputs:
+            payload["inputs"] = clean_inputs
+    wf_enc = urllib.parse.quote(workflow, safe="")
+    _, _, err = _forgejo_request(
+        f"/repos/{owner}/{repo}/actions/workflows/{wf_enc}/dispatches",
+        method="POST",
+        body=payload,
+        host_hint=host,
+        timeout=5.0,
+        force=True,
+    )
+    if err:
+        return {"ok": False, "statusMsg": f"Workflow dispatch failed: {err}"}
+    _FORGEJO_ACTIONS_CACHE.pop(f"{owner}/{repo}", None)
+    return {"ok": True, "statusMsg": f"Triggered {workflow} on {ref}"}
 
 
 def perform_forgejo_action(
@@ -2075,15 +2269,36 @@ TOOLS = [
     {
         "name": "forgejo_repo_details",
         "title": "Forgejo repository details",
-        "description": "App-only tool to fetch recent Actions runs, open PRs, and open issues for a Forgejo repository.",
+        "description": "App-only tool to fetch recent Actions runs, dispatchable workflows, open PRs, and open issues for a Forgejo repository.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "owner": {"type": "string"},
                 "repo": {"type": "string"},
                 "host": {"type": "string"},
+                "projectPath": {"type": "string"},
             },
             "required": ["owner", "repo"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "trigger_forgejo_workflow",
+        "title": "Trigger Forgejo workflow_dispatch",
+        "description": "App-only tool to manually dispatch a Forgejo Actions workflow on a selected branch with optional inputs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "owner": {"type": "string"},
+                "repo": {"type": "string"},
+                "workflow": {"type": "string"},
+                "ref": {"type": "string"},
+                "inputs": {"type": "object"},
+                "host": {"type": "string"},
+            },
+            "required": ["owner", "repo", "workflow", "ref"],
         },
         "_meta": {
             "ui": {"visibility": ["app"]},
@@ -2248,12 +2463,30 @@ def handle_request(req: Dict[str, Any]) -> None:
             owner = str(args.get("owner", ""))
             repo = str(args.get("repo", ""))
             host = str(args.get("host", ""))
-            res = get_forgejo_repo_details(owner, repo, host)
+            proj_path = str(args.get("projectPath", ""))
+            res = get_forgejo_repo_details(owner, repo, host, proj_path)
             _send({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
                     "content": [{"type": "text", "text": f"Forgejo details for {owner}/{repo}"}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "trigger_forgejo_workflow":
+            owner = str(args.get("owner", ""))
+            repo = str(args.get("repo", ""))
+            workflow = str(args.get("workflow", ""))
+            ref = str(args.get("ref", ""))
+            inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else None
+            host = str(args.get("host", ""))
+            res = trigger_forgejo_workflow(owner, repo, workflow, ref, inputs, host)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("statusMsg", "")}],
                     "structuredContent": res,
                 },
             })
