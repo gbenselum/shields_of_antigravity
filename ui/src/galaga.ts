@@ -1,3 +1,5 @@
+import type { TelemetryVisualizer } from './visualizer';
+
 export interface GalagaSubagent {
   type: string;
   role: string;
@@ -403,7 +405,7 @@ function buildEscorts(a: GalagaAgent, prevEscorts?: EscortDrone[]): EscortDrone[
   return out;
 }
 
-class GalagaController {
+class GalagaController implements TelemetryVisualizer {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private rafId: number | null = null;
@@ -629,7 +631,7 @@ class GalagaController {
     }
   }
 
-  public mount(canvas: HTMLCanvasElement): void {
+  public mount(canvas: HTMLCanvasElement, _onSelectAgent?: (id: string) => void): void {
     if (this.canvas === canvas && this.rafId !== null) return;
     this.detachListeners();
     this.canvas = canvas;
@@ -725,6 +727,13 @@ class GalagaController {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+  }
+
+  public destroy(): void {
+    this.stop();
+    this.detachListeners();
+    this.canvas = null;
+    this.ctx = null;
   }
 
   private detachListeners(): void {
