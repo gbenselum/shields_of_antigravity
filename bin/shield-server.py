@@ -414,8 +414,14 @@ def _forgejo_request(
                 ctype = str(exc.headers.get("Content-Type", "")).lower() if exc.headers else ""
             except Exception:
                 pass
-            # A plain-text 404 (e.g. Traefik/Nginx default ingress 404) means this host isn't serving Forgejo — try next candidate
-            is_proxy_404 = exc.code == 404 and "json" not in ctype and not err_body.lstrip().startswith(("{", "["))
+            # If this base URL is already proven live, a 404 simply means this Forgejo version lacks this endpoint (e.g. /actions/workflows)
+            already_verified_base = bool(_FORGEJO_BASE_CACHE[1] and base == _FORGEJO_BASE_CACHE[1])
+            is_proxy_404 = (
+                exc.code == 404
+                and not already_verified_base
+                and "json" not in ctype
+                and not err_body.lstrip().startswith(("{", "["))
+            )
             if is_proxy_404:
                 continue
             # If Forgejo itself responded with 4xx (e.g. 401/403/404 JSON/405), the host IS reachable; don't hammer other hosts
