@@ -443,3 +443,57 @@ As the number of tracked conversations grows, rendering all cards at once (curre
      - **Sub-Agent:** `[ <Drone-svg> SUB-AGENT │ ● ACTIVE ]` (indigo left half + emerald pulsing right half)
    - When `agent.state !== 'ACTIVE'`, render the existing single-tone `.state-badge` unchanged.
    - Keep pill padding/font-size compact so it fits cleanly in `.card-head` (Desktop) and `.m-card-top` (Mobile) with zero extra vertical height.
+
+---
+
+## Idea 13: Role Filter (`Agent` / `Sub-Agent` / `Swarm`)
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Filter state, predicates & toolbar/mobile pill rendering: `selectedFilter` / `filtered` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L175-L177), [L597-L618](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L597-L618), and `.toolbar` / `.m-pills`
+  - Role classification (`entityRole: 'swarm' | 'agent' | 'subagent'`): shared with **Idea 09** & **Idea 12**
+  - Styles: segmented role pills in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Scope:** Strictly the composable **Role Filter (`All · Agent · Sub-Agent · Swarm`)** — no extra quick toggles, sort dropdown, or clear-all chip for now.
+
+### Implementation Plan
+1. **Composable Filter State (`ui/src/main.ts`):**
+   - Add `let selectedRoleFilter: 'ALL' | 'AGENT' | 'SUBAGENT' | 'SWARM' = 'ALL';`.
+   - Apply `selectedRoleFilter` inside the `filtered` predicate alongside `selectedFilter` (state), `selectedProjectFilter` (project), and `searchQuery`.
+   - When Idea 11 pagination is active, changing `selectedRoleFilter` resets `visibleCount = 20`.
+2. **Desktop & Mobile UI (`ui/src/main.ts` & `ui/src/template.html`):**
+   - **Desktop:** Compact segmented pill group in `.toolbar` right beside the state tabs (`All · Agent · Sub-Agent · Swarm` with live counts and role accent tint when selected).
+   - **Mobile:** Compact horizontally scrollable secondary pill row right under `.m-pills` so it stays thumb-friendly without crowding the screen.
+
+---
+
+## Idea 14: Role Breakdown with Galaga Sprites in Dashboard KPI Cards
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - KPI `.stats-grid` / `.stat-card` markup: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L778-L800)
+  - Shared mini Galaga pixel-SVG icons (from **Idea 09 / Idea 12**): [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) / [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Styles: `.stat-card`, `.stat-main-row`, `.stat-role-pills` in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L222-L266)
+- **Locked Decisions:**
+  - **Layout:** **Option A (Hero Number + Right-Aligned Sprite Counters)** with `.stat-sub` (`"Currently executing"`, etc.) **removed** to give the card generous breathing room and a cleaner dashboard HUD look.
+  - **Visual Design:**
+    ```text
+    ACTIVE AGENTS                    ●
+    6          [🛸 1]  [◈ 3]  [▸ 2]
+    ```
+  - **Interactive Synergy (with Idea 13):** Clicking a sprite counter pill inside a KPI card activates both that card's state filter (`ACTIVE` / `STANDBY` / `IDLE` / `ERROR`) and the corresponding `selectedRoleFilter` (`SWARM` / `AGENT` / `SUBAGENT`) with `e.stopPropagation()`.
+
+### Implementation Plan
+1. **Per-State Role Counts (`ui/src/main.ts`):**
+   - Compute `{ swarm, agent, subagent }` counts per state bucket (`ACTIVE`, `STANDBY`, `IDLE`, `ERROR`) from `currentData.agents` using the shared `entityRole` classification (Ideas 09 / 12 / 13).
+2. **KPI Card Layout Upgrade (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Remove `.stat-sub` lines (`"Currently executing"`, `"Active within 15m"`, etc.) so every `.stat-card` has a crisp 2-row layout:
+     - **Top row:** `.stat-label` + status dot.
+     - **Main row (`.stat-main-row`):** `display: flex; align-items: baseline; justify-content: space-between; gap: 10px;` — bold `.stat-value` on the left, compact `.stat-role-pills` group on the right.
+   - Render 3 compact pills using the shared `14×14` mini Galaga pixel-SVGs:
+     - **Swarm** (Mothership SVG, `#c084fc`) + count
+     - **Agent** (Cruiser SVG, `#38bdf8`) + count
+     - **Sub-Agent** (Drone SVG, `#818cf8`) + count
+   - Dim zero-count pills (`opacity: 0.35`) so active roles stand out at a glance, with descriptive tooltips (`1 Swarm`, `3 Agents`, `2 Sub-Agents`).
+3. **Click-to-Filter Wiring (`ui/src/main.ts`):**
+   - Clicking a `.stat-role-pill` sets `selectedFilter` to that card's state and `selectedRoleFilter` to that pill's role (or toggles back to `'ALL'` if already active), giving instant 1-click drilldown from the KPI HUD.
