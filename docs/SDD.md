@@ -13,7 +13,7 @@
   - **Mode:** Data-driven (reflects live agent telemetry).
   - **Interactivity:** Passive loop only (not playable).
   - **Caption:** `"That man is playing Galaga!"`
-  - **Mobile Mode:** Desktop only — omitted in Mobile mode (`if (mobile)`), matching the current radar. The animation loop must pause/stop (`cancelAnimationFrame`) whenever the UI enters Mobile mode or the tab is hidden (`document.hidden`) to avoid unnecessary CPU/battery use.
+  - **Mobile Mode:** *(Superseded by Idea 08 — originally Desktop-only, now promoted to a full-width hero viewport in Mobile mode!)* The animation loop must still pause/stop (`cancelAnimationFrame`) whenever the tab is hidden (`document.hidden`) to avoid unnecessary CPU/battery use.
 
 ### Data-Driven Concept
 Each tracked agent (up to 18, matching the current radar cap) is represented as an alien ship in the Galaga formation, and live system activity drives the loop's pace:
@@ -217,3 +217,99 @@ Antigravity MCP Apps do not currently expose a native host API to switch the act
 
 ### Open Questions
 - [ ] Does this unified **Desktop (Left-click Drawer + Right-click Menu + Hotkeys) + Mobile (Tap Drawer + `⋯`/Long-press Bottom Sheet + Prev/Next)** model feel right to lock **Idea 06**?
+
+---
+
+## Idea 08: Expanded Galaga Hero Viewport — Desktop 2× Wide Layout & Mobile Full-Width Main Show
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Overview, Mobile shell & project cost markup: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L323-L338) & Mobile/Desktop branches
+  - Overview grid, `.galaga-canvas`, `.stats-grid`, `.project-cost-strip`, `.m-galaga-card` CSS: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L167-L272) & [L1533-L1580](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+  - Responsive Galaga canvas engine: `ui/src/galaga.ts`
+- **Locked Decisions:**
+  - **Desktop Aspect Ratio:** Wide arcade (`~360×260px`, fitting cleanly in `minmax(360px, 420px)` left column).
+  - **Sprite Scale:** Scale sprites up (`~1.5×` / integer-friendly pixel scale) for bold, chunky retro pixels on the larger stage.
+  - **Mobile Layout:** Full-width (`100%`) balanced hero (`~180–200px` tall) right below `.m-topbar` so Galaga is the main show while keeping `.m-pills` and the first card visible below.
+
+### Concept
+Galaga has become feature-rich enough to be the visual centerpiece on **both Desktop and Mobile**:
+- **Desktop:** Double Galaga's space on the left of `.overview` and stack the **4 Agent KPIs (2×2)** + **Estimated Spend by Project** in the right column to balance height with zero dead space.
+- **Mobile (Supersedes Idea 01's Desktop-only rule):** Promote Galaga to the **main show** — a **full-width hero viewport** right below `.m-topbar` (above `.m-pills` and `.m-search`).
+
+### Proposed Layout Architecture
+**Desktop:**
+```
+┌───────────────────────────┐  ┌───────────────┐ ┌───────────────┐
+│                           │  │ Active Agents │ │ Standby       │
+│                           │  └───────────────┘ └───────────────┘
+│      GALAGA VIEWPORT      │  ┌───────────────┐ ┌───────────────┐
+│     (~2x expanded area)   │  │ Idle          │ │ Error         │
+│                           │  └───────────────┘ └───────────────┘
+│                           │  ┌─────────────────────────────────┐
+│ "That man is playing..."  │  │ EST. SPEND ($X.XX)              │
+└───────────────────────────┘  │ [proj-a $0.12] [proj-b $0.04] … │
+                               └─────────────────────────────────┘
+```
+
+**Mobile:**
+```
+┌─────────────────────────────────┐
+│ S.H.I.E.L.D.        🔔  ↻  🖥  │  (.m-topbar)
+├─────────────────────────────────┤
+│ ┌─────────────────────────────┐ │
+│ │   FULL-WIDTH GALAGA STAGE   │ │  (100% width, ~180–220px tall)
+│ │  "That man is playing..."   │ │
+│ └─────────────────────────────┘ │
+│ [All] [Active] [Standby] [Err]  │  (.m-pills)
+│ [ Find conversation…          ] │  (.m-search)
+│ [ Conversation Cards...       ] │  (.m-list)
+└─────────────────────────────────┘
+```
+
+### Implementation Plan
+1. **Desktop `.overview` & Right Column (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Change `.overview` from `grid-template-columns: 220px 1fr` to `grid-template-columns: minmax(340px, 420px) 1fr` (stacking to `1fr` below `960px`).
+   - Expand Desktop `.galaga-canvas` from `156×156px` to **~2× size** (e.g., `312×312px` square or `360×260px` wide arcade — TBD).
+   - Wrap `.stats-grid` and `.project-cost-strip` inside `.overview-right` (`display: flex; flex-direction: column; gap: 12px;`).
+   - Switch `.stats-grid` to a compact **2×2 grid** (`repeat(2, minmax(0, 1fr))`) with tighter padding so all 4 KPIs sit in the upper half.
+   - Move `renderProjectCostStrip(...)` inside `.overview-right` right beneath `.stats-grid`, styled as a matching `--bg-1` card (`border-radius: 14px`) aligned cleanly with the bottom of the Galaga card.
+2. **Mobile Full-Width Galaga Hero (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Render `.radar-card.m-galaga-card` inside the `if (mobile)` branch right below `.m-topbar` (and any alert banners), above `.m-pills`.
+   - Set `.m-galaga-card` to `width: 100%; padding: 8px;` with `.galaga-canvas` filling `width: 100%` and a balanced mobile height (`~180–210px` or `aspect-ratio: 16 / 9`) so the full-width stage pops without pushing the pills/first card completely off-screen.
+   - Preserve decoupled canvas lifecycle across polls and pause animation when `document.hidden` (battery-friendly on phones).
+3. **Responsive Galaga Engine (`ui/src/galaga.ts`):**
+   - Replace hardcoded `156×156` dimensions with dynamic sizing (`resize(width, height)` via `ResizeObserver` or explicit logical dimensions matching the container aspect ratio so pixels stay crisp and unstretched across both Desktop 2× and Mobile full-width).
+   - Scale sprites up (`~1.5×`) and scale formation spacing, dive curves, starfield count, and fighter patrol range proportionally to the active canvas width/height.
+
+---
+
+## Idea 07: Galaga Swarm Mothership & Sub-Agent Escort Wings
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Galaga renderer & state machine: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts)
+  - Data pass-through: `GalagaAgent` mapping in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Optional swarm worker count extraction: `_scan_transcript_full_meta()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+
+### Concept
+Extend the data-driven Galaga mini-loop (Idea 01) so swarm sessions and multi-agent conversations visually stand out in formation:
+1. **Swarm Mothership (`isSwarm: true`):**
+   - Renders as a larger, distinct **15×10 pixel Mothership** in swarm violet (`#c084fc`) with a pulsing cyan (`#38bdf8`) core hovering at the top of the formation.
+   - Surrounded by a **defensive arc of 5×5 Escort Drones** (up to 6 visible, reflecting swarm workers/sub-agents) orbiting in front of the Mothership.
+   - **Protective Behavior:** Escorts actively intercept incoming laser bolts aimed at the Mothership (bursting into a quick pixel spark and respawning into the ring). If a shot slips through to the Mothership, it flashes a **2-hit pixel shield ring** instead of popping on a single hit.
+2. **Standard Agent with Sub-Agents (`!isSwarm && subagents.length > 0`):**
+   - Keeps its state-colored lead ship (Boss / Butterfly / Bee / Scout), flanked by **compact 5×5 Wingman Drones** (1 per sub-agent, capped at 4 visible) flying in tight V-formation beside/in front of it.
+   - When the parent ship dives, its wingmen dive in formation with it and absorb the first laser hit (bursting and respawning back into wing formation).
+3. **Hover Tooltips:**
+   - Swarm Mothership: `<project> — SWARM (<leadModel>): <N> escorts`
+   - Lead ship with sub-agents: `<project> — <STATE> (+<N> sub-agents): <task>`
+
+### Implementation Plan
+1. **Extend `GalagaAgent` (`ui/src/galaga.ts` & `ui/src/main.ts`):**
+   - Pass `isSwarm`, `leadModel`, and `subagentCount` (plus optional `swarmWorkerCount`) into `galaga.updateAgents()`.
+2. **New Pixel Bitmaps (`ui/src/galaga.ts`):**
+   - Add 2-frame `15×10` Mothership sprite (with pulsing core), `5×5` Escort/Wingman Drone sprite, and pixel shield-flash ring overlay.
+3. **Escort Collision & Dive Formation (`ui/src/galaga.ts`):**
+   - Attach an `escorts[]` list to each `ShipSlot` (orbiting arc for Mothership, flanking V-offset for standard lead ships).
+   - Check laser hits against active escorts first before hitting the parent ship; give Motherships a 2-hit shield state before respawning.

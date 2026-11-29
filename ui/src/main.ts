@@ -337,10 +337,11 @@ function renderProjectCostStrip(costByProject: ProjectCostSummary[] | undefined,
   `;
 }
 
-function renderRadar(): string {
+function renderRadar(mobile = false): string {
+  const h = mobile ? 192 : 260;
   return `
-    <div class="radar-card">
-      <canvas class="galaga-canvas" id="galagaCanvas" width="156" height="156" aria-label="That man is playing Galaga!"></canvas>
+    <div class="radar-card ${mobile ? 'm-galaga-card' : ''}">
+      <canvas class="galaga-canvas" id="galagaCanvas" width="360" height="${h}" aria-label="That man is playing Galaga!"></canvas>
       <div class="radar-caption">That man is playing Galaga!</div>
     </div>
   `;
@@ -693,6 +694,8 @@ function render(): void {
         ${notifPanelHtml}
         ${errorPanelHtml}
 
+        ${renderRadar(true)}
+
         <section class="m-pills" aria-label="Filter by state">
           ${statePills.map((p) => `
             <button class="m-pill ${selectedFilter === p.key ? 'active' : ''}" data-tab="${p.key}">
@@ -744,32 +747,33 @@ function render(): void {
         ${errorPanelHtml}
 
         <section class="overview">
-          ${renderRadar()}
-          <div class="stats-grid">
-            <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
-              <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
-              <div class="stat-value c-active">${summary.active}</div>
-              <div class="stat-sub">Currently executing</div>
+          ${renderRadar(false)}
+          <div class="overview-right">
+            <div class="stats-grid">
+              <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
+                <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
+                <div class="stat-value c-active">${summary.active}</div>
+                <div class="stat-sub">Currently executing</div>
+              </div>
+              <div class="stat-card ${selectedFilter === 'STANDBY' ? 'selected' : ''}" data-filter="STANDBY">
+                <div class="stat-label"><span>Standby</span><span class="dot c-standby"></span></div>
+                <div class="stat-value c-standby">${summary.standby}</div>
+                <div class="stat-sub">Active within 15m</div>
+              </div>
+              <div class="stat-card ${selectedFilter === 'IDLE' ? 'selected' : ''}" data-filter="IDLE">
+                <div class="stat-label"><span>Idle / Archive</span><span class="dot c-idle"></span></div>
+                <div class="stat-value c-idle">${summary.idle}</div>
+                <div class="stat-sub">Completed sessions</div>
+              </div>
+              <div class="stat-card ${selectedFilter === 'ERROR' ? 'selected' : ''}" data-filter="ERROR">
+                <div class="stat-label"><span>Alerts</span><span class="dot c-error"></span></div>
+                <div class="stat-value c-error">${summary.error}</div>
+                <div class="stat-sub">Needs attention</div>
+              </div>
             </div>
-            <div class="stat-card ${selectedFilter === 'STANDBY' ? 'selected' : ''}" data-filter="STANDBY">
-              <div class="stat-label"><span>Standby</span><span class="dot c-standby"></span></div>
-              <div class="stat-value c-standby">${summary.standby}</div>
-              <div class="stat-sub">Active within 15m</div>
-            </div>
-            <div class="stat-card ${selectedFilter === 'IDLE' ? 'selected' : ''}" data-filter="IDLE">
-              <div class="stat-label"><span>Idle / Archive</span><span class="dot c-idle"></span></div>
-              <div class="stat-value c-idle">${summary.idle}</div>
-              <div class="stat-sub">Completed sessions</div>
-            </div>
-            <div class="stat-card ${selectedFilter === 'ERROR' ? 'selected' : ''}" data-filter="ERROR">
-              <div class="stat-label"><span>Alerts</span><span class="dot c-error"></span></div>
-              <div class="stat-value c-error">${summary.error}</div>
-              <div class="stat-sub">Needs attention</div>
-            </div>
+            ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
           </div>
         </section>
-
-        ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
 
         <section class="toolbar">
           <div class="tabs">
@@ -790,14 +794,12 @@ function render(): void {
     `;
   }
 
-  if (mobile) {
-    galaga.stop();
+  galaga.updateAgents(agents);
+  const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
+  if (galagaCanvas) {
+    galaga.mount(galagaCanvas);
   } else {
-    galaga.updateAgents(agents);
-    const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
-    if (galagaCanvas) {
-      galaga.mount(galagaCanvas);
-    }
+    galaga.stop();
   }
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
@@ -1803,9 +1805,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     galaga.stop();
   } else {
-    if (!isMobileMode()) {
-      galaga.start();
-    }
+    galaga.start();
     if (autoRefresh) {
       void refreshNow();
     }
