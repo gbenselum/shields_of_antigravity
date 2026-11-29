@@ -1874,6 +1874,67 @@
       gap: 6px;
       padding-top: 4px;
     }
+
+    /* =====================================================================
+       Role-Aware Compound Active Status Badge (Idea 12)
+       ===================================================================== */
+    .state-badge.compound {
+      padding: 0;
+      gap: 0;
+      overflow: hidden;
+      background: transparent;
+      border: 1px solid rgba(16, 185, 129, 0.42);
+    }
+
+    .sb-role {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      border-right: 1px solid rgba(148, 163, 184, 0.24);
+    }
+
+    .sb-role.role-swarm {
+      background: rgba(168, 85, 247, 0.22);
+      color: #c084fc;
+    }
+
+    .sb-role.role-agent {
+      background: rgba(56, 189, 248, 0.18);
+      color: #38bdf8;
+    }
+
+    .sb-role.role-subagent {
+      background: rgba(129, 140, 248, 0.22);
+      color: #a5b4fc;
+    }
+
+    .sb-live {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 7px;
+      background: var(--active-bg);
+      color: var(--active);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+    }
+
+    .role-mini-svg {
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .state-badge.m-state.compound .sb-role,
+    .state-badge.m-state.compound .sb-live {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
   </style>
 </head>
 <body>
