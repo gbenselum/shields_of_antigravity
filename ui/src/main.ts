@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { galaga } from './galaga';
+import { renderMarkdown } from './markdown';
 
 declare const __GAUNTLET_ICON__: string;
 declare const __WRENCH_ICON__: string;
@@ -165,6 +166,21 @@ let showNotifications = false;
 let forgejoDetails: ForgejoRepoDetails | null = null;
 let forgejoDetailsKey = '';
 let forgejoDetailsLoading = false;
+interface ArtifactPreview {
+  ok: boolean;
+  name: string;
+  path: string;
+  mimeType: string;
+  sizeBytes: number;
+  encoding: 'utf-8' | 'base64';
+  content: string;
+  tooLarge?: boolean;
+  error?: string;
+}
+
+let activeArtifact: ArtifactPreview | null = null;
+let artifactLoading = false;
+let artifactImageZoomed = false;
 let forgejoActionBusy = false;
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
@@ -915,14 +931,45 @@ function render(): void {
   document.querySelectorAll('[data-artifact-path]').forEach((el) => {
     el.addEventListener('click', () => {
       const p = el.getAttribute('data-artifact-path') || '';
-      if (followingAgentId) void openFollow(followingAgentId, false, 'open_artifact', p);
+      if (followingAgentId && p) void openArtifactPreview(followingAgentId, p);
     });
+  });
+
+  document.getElementById('artBackBtn')?.addEventListener('click', () => {
+    activeArtifact = null;
+    artifactImageZoomed = false;
+    render();
+  });
+
+  document.getElementById('artDownloadBtn')?.addEventListener('click', () => {
+    if (followingAgentId && activeArtifact) {
+      void downloadActiveArtifact(followingAgentId, activeArtifact);
+    }
+  });
+
+  document.getElementById('artCopyBtn')?.addEventListener('click', () => {
+    if (activeArtifact) {
+      void copyActiveArtifact(activeArtifact);
+    }
+  });
+
+  document.getElementById('artOpenHostBtn')?.addEventListener('click', () => {
+    if (followingAgentId && activeArtifact) {
+      void openFollow(followingAgentId, false, 'open_artifact', activeArtifact.path);
+    }
+  });
+
+  document.getElementById('artImgPreview')?.addEventListener('click', () => {
+    artifactImageZoomed = !artifactImageZoomed;
+    render();
   });
 
   document.getElementById('closeDrawer')?.addEventListener('click', () => {
     followingAgentId = null;
     followEvents = [];
     followToast = '';
+    activeArtifact = null;
+    artifactImageZoomed = false;
     render();
   });
 
@@ -931,6 +978,8 @@ function render(): void {
       followingAgentId = null;
       followEvents = [];
       followToast = '';
+      activeArtifact = null;
+      artifactImageZoomed = false;
       render();
     }
   });
@@ -1074,6 +1123,187 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
   `;
 }
 
+function renderArtifactViewer(mobile: boolean): string {
+  if (artifactLoading) {
+    return `<div class="art-viewer"><div class="empty">Loading artifact preview…</div></div>`;
+  }
+  const art = activeArtifact;
+  if (!art) return '';
+  if (!art.ok) {
+    return `
+      <div class="art-viewer">
+        <div class="art-viewer-bar">
+          <button class="btn" id="artBackBtn">← Back</button>
+          <span class="art-viewer-name">Error</span>
+        </div>
+        <div class="empty" style="color:var(--error)">${esc(art.error || 'Could not read artifact')}</div>
+      </div>
+    `;
+  }
+
+  const lower = art.name.toLowerCase();
+  const isMd = lower.endsWith('.md') || lower.endsWith('.markdown') || art.mimeType === 'text/markdown';
+  const isImg = art.mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/.test(lower);
+  const isJson = lower.endsWith('.json') || art.mimeType === 'application/json';
+  const sizeKb = `${(art.sizeBytes / 1024).toFixed(1)} KB`;
+
+  let bodyInner = '';
+  if (art.tooLarge) {
+    bodyInner = `
+      <div class="art-binary-card">
+        <div style="font-size:24px">📦</div>
+        <div style="font-weight:700;color:var(--text-0)">${esc(art.name)}</div>
+        <div class="timestamp">${esc(art.mimeType)} · ${sizeKb} (too large for inline preview)</div>
+        <button class="btn active" id="artDownloadBtn">⬇ Save to Downloads</button>
+      </div>
+    `;
+  } else if (isImg && art.encoding === 'base64') {
+    const src = `data:${art.mimeType};base64,${art.content}`;
+    bodyInner = `<img class="art-img ${artifactImageZoomed ? 'zoomed' : ''}" id="artImgPreview" src="${src}" alt="${esc(art.name)}" title="Click to toggle zoom" />`;
+  } else if (isMd && art.encoding === 'utf-8') {
+    bodyInner = `<div class="md-root">${renderMarkdown(art.content)}</div>`;
+  } else if (art.encoding === 'utf-8') {
+    let textOut = art.content;
+    if (isJson) {
+      try {
+        textOut = JSON.stringify(JSON.parse(art.content), null, 2);
+      } catch {
+        // leave raw
+      }
+    }
+    bodyInner = `<pre class="art-code-pre">${esc(textOut)}</pre>`;
+  } else {
+    bodyInner = `
+      <div class="art-binary-card">
+        <div style="font-size:24px">📄</div>
+        <div style="font-weight:700;color:var(--text-0)">${esc(art.name)}</div>
+        <div class="timestamp">${esc(art.mimeType)} · ${sizeKb}</div>
+        <button class="btn active" id="artDownloadBtn">⬇ Download</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="art-viewer">
+      <div class="art-viewer-bar">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <button class="btn" id="artBackBtn">← Back</button>
+          <span class="art-viewer-name" title="${esc(art.name)}">${esc(art.name)}</span>
+          <span class="timestamp">${sizeKb}</span>
+        </div>
+        <div class="art-viewer-actions">
+          <button class="btn" id="artDownloadBtn" title="Download artifact">⬇ Download</button>
+          <button class="btn" id="artCopyBtn" title="Copy content">📋 Copy</button>
+          ${!mobile ? `<button class="btn" id="artOpenHostBtn" title="Open on host OS">↗ Host</button>` : ''}
+        </div>
+      </div>
+      <div class="art-viewer-body">${bodyInner}</div>
+    </div>
+  `;
+}
+
+async function openArtifactPreview(convId: string, artifactPath: string): Promise<void> {
+  artifactLoading = true;
+  activeArtifact = null;
+  artifactImageZoomed = false;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'read_artifact',
+      arguments: { convId, artifactPath },
+    });
+    const sc = res?.structuredContent as unknown as ArtifactPreview | undefined;
+    activeArtifact = sc || {
+      ok: false,
+      name: '',
+      path: artifactPath,
+      mimeType: '',
+      sizeBytes: 0,
+      encoding: 'utf-8',
+      content: '',
+      error: 'Empty response from read_artifact',
+    };
+  } catch (err) {
+    logClientError('read_artifact', err);
+    activeArtifact = {
+      ok: false,
+      name: '',
+      path: artifactPath,
+      mimeType: '',
+      sizeBytes: 0,
+      encoding: 'utf-8',
+      content: '',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    artifactLoading = false;
+    render();
+  }
+}
+
+async function downloadActiveArtifact(convId: string, art: ArtifactPreview): Promise<void> {
+  let browserTriggered = false;
+  if (!art.tooLarge && art.content) {
+    try {
+      let blob: Blob;
+      if (art.encoding === 'base64') {
+        const bin = atob(art.content);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        blob = new Blob([bytes], { type: art.mimeType || 'application/octet-stream' });
+      } else {
+        blob = new Blob([art.content], { type: art.mimeType || 'text/plain;charset=utf-8' });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = art.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      browserTriggered = true;
+    } catch {
+      browserTriggered = false;
+    }
+  }
+
+  // Always offer / fall back to saving to ~/Downloads on host if browser download wasn't triggered or file tooLarge
+  if (!browserTriggered) {
+    try {
+      const res = await app.callServerTool({
+        name: 'save_artifact_to_downloads',
+        arguments: { convId, artifactPath: art.path },
+      });
+      const sc = res?.structuredContent as { statusMsg?: string } | undefined;
+      followToast = sc?.statusMsg || `Saved ${art.name} to ~/Downloads`;
+    } catch (err) {
+      logClientError('save_artifact_to_downloads', err);
+      followToast = `Download failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    render();
+  } else {
+    followToast = `Downloaded ${art.name}`;
+    render();
+  }
+}
+
+async function copyActiveArtifact(art: ArtifactPreview): Promise<void> {
+  const payload = art.encoding === 'utf-8' && art.content ? art.content : art.path;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload);
+      followToast = art.encoding === 'utf-8' ? `Copied ${art.name} to clipboard` : `Copied path: ${art.path}`;
+      render();
+      return;
+    }
+  } catch {
+    // fallback
+  }
+  followToast = `Path: ${art.path}`;
+  render();
+}
+
 function renderDrawer(mobile = false): string {
   if (!followingAgentId || !currentData) return '';
   const agent = currentData.agents.find((a) => a.id === followingAgentId);
@@ -1113,7 +1343,7 @@ function renderDrawer(mobile = false): string {
 
   const bodyHtml =
     drawerTab === 'artifacts'
-      ? `<div class="artifact-list">${artifactsHtml}</div>`
+      ? (activeArtifact || artifactLoading ? renderArtifactViewer(mobile) : `<div class="artifact-list">${artifactsHtml}</div>`)
       : drawerTab === 'forgejo' && isForgejo
         ? renderForgejoDrawerTab(agent)
         : `<div class="feed">${feedHtml}</div>`;
