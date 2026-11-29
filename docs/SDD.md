@@ -448,7 +448,7 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 
 ## Idea 13: Role Filter (`Agent` / `Sub-Agent` / `Swarm`)
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Filter state, predicates & toolbar/mobile pill rendering: `selectedFilter` / `filtered` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L175-L177), [L597-L618](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L597-L618), and `.toolbar` / `.m-pills`
   - Role classification (`entityRole: 'swarm' | 'agent' | 'subagent'`): shared with **Idea 09** & **Idea 12**
@@ -502,7 +502,7 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 
 ## Idea 15: "Boss Mode" — Instant Corporate Dashboard Toggle
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Toggle switch & caption bar (Desktop & Mobile): `.radar-caption` row in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
   - Pluggable visualizer interface: new `ui/src/visualizer.ts` + refactored [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) + new `ui/src/topology.ts`
@@ -542,7 +542,7 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 
 ## Idea 16: Custom "Antigravity Captain America Shield" Emblem
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Master SVG asset: [assets/logo.svg](file:///home/gabriel/Projects/shields_of_antigravity/assets/logo.svg)
   - Desktop & Mobile topbar emblems: `.emblem` ([L783](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L783)) and `.m-emblem` ([L703](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L703)) in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
