@@ -318,7 +318,7 @@ Extend the data-driven Galaga mini-loop (Idea 01) so swarm sessions and multi-ag
 
 ## Idea 09: Distinct Pixel Sprites for Swarm, Agent & Sub-Agent
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Sprite registry, multi-tone bitmap renderer & `ShipKind` mapping: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts#L1-L65)
   - Data pass-through (`isSwarm`, `subagents`, `customAgents`): `renderRadar()` / `updateAgents()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
@@ -418,7 +418,7 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 
 ## Idea 12: Role-Aware Active Status Badge on Cards (Swarm / Agent / Sub-Agent)
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Card state pill markup (Desktop & Mobile): `renderCard()` ([L518-L521](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L518-L521)) and `renderMobileCard()` ([L448-L451](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L448-L451)) in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
   - Shared mini pixel-SVG role icons (matching Idea 09 Galaga sprites): [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) or `ui/src/main.ts`
@@ -469,7 +469,7 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 
 ## Idea 14: Role Breakdown with Galaga Sprites in Dashboard KPI Cards
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - KPI `.stats-grid` / `.stat-card` markup: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L778-L800)
   - Shared mini Galaga pixel-SVG icons (from **Idea 09 / Idea 12**): [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) / [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
@@ -497,3 +497,64 @@ As the number of tracked conversations grows, rendering all cards at once (curre
    - Dim zero-count pills (`opacity: 0.35`) so active roles stand out at a glance, with descriptive tooltips (`1 Swarm`, `3 Agents`, `2 Sub-Agents`).
 3. **Click-to-Filter Wiring (`ui/src/main.ts`):**
    - Clicking a `.stat-role-pill` sets `selectedFilter` to that card's state and `selectedRoleFilter` to that pill's role (or toggles back to `'ALL'` if already active), giving instant 1-click drilldown from the KPI HUD.
+
+---
+
+## Idea 15: "Boss Mode" — Instant Corporate Dashboard Toggle
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Toggle switch & caption bar (Desktop & Mobile): `.radar-caption` row in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Pluggable visualizer interface: new `ui/src/visualizer.ts` + refactored [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) + new `ui/src/topology.ts`
+  - Corporate shell skin (`body.boss-mode`) & clean vector icons: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts) & [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Toggle Placement:** Compact toggle switch directly adjacent to the `"That man is playing Galaga!"` caption (visible on both Desktop & Mobile).
+  - **Caption Swap:** When toggled ON, the caption switches to **`"Boss Mode Enabled"`** (toggling OFF returns to `"That man is playing Galaga!"` and Galaga).
+  - **Full Corporate Build:** Enables the full enterprise look — swaps Galaga for the **Live Agent Topology / Constellation Map**, switches branding/header to neutral corporate copy, and replaces fan/pixel icons with clean enterprise vector icons.
+  - **Persistence:** Remember preference in `localStorage` (`shield_boss_mode`) so refreshes stay in Boss Mode until flipped back.
+
+### Implementation Plan
+1. **Pluggable Visualizer Interface (`ui/src/visualizer.ts`):**
+   - Define a shared `TelemetryVisualizer` interface:
+     ```ts
+     export interface TelemetryVisualizer {
+       mount(canvas: HTMLCanvasElement, onSelectAgent?: (id: string) => void): void;
+       updateAgents(agents: GalagaAgent[]): void;
+       resize(width: number, height: number): void;
+       destroy(): void;
+     }
+     ```
+   - Adapt `GalagaController` (`ui/src/galaga.ts`) to implement `TelemetryVisualizer` cleanly so switching modes tears down the previous `requestAnimationFrame` loop and mounts the new one with zero leaks.
+2. **Corporate Visualizer — Live Agent Topology Map (`ui/src/topology.ts`):**
+   - Renders inside the exact same wide Desktop (`~360×260px`) and full-width Mobile (`~180–200px`) canvas container:
+     - **Swarms:** Glowing **Cluster Hub** with orbiting **Worker Nodes** connected by subtle animated data-flow lines.
+     - **Agents:** Crisp geometric **Primary Nodes** (gentle pulse when `ACTIVE`, steady when `STANDBY`, muted when `IDLE`).
+     - **Sub-Agents:** Smaller **Satellite Nodes** tethered to their parent Agent with live dashed packet-flow lines and minimal vector glyphs (`browser`, `research`, `image`, `generic`).
+     - **`ERROR`:** Crimson pulsing alert ripple + priority placement so incidents draw immediate attention.
+     - **Interactive Click & Hover:** Hover shows `project · ROLE · STATE · task`; clicking any node opens its **Live Follow Drawer** directly.
+3. **Full Corporate Shell Skin (`body.boss-mode` in `ui/src/main.ts` & `ui/src/template.html`):**
+   - **Header Branding:** Swap `S.H.I.E.L.D.` + *"Sometimes Humans Ignore Events, Logs & Diagnostics"* + S.H.I.E.L.D. emblem → **`Agent Control Plane`** + *"Live Telemetry & Operations Monitor"* + clean geometric vector emblem.
+   - **Icons & Role Sprites:** Replace fan/pixel icons (Gauntlet artifact icon, Galaga pixel-SVG badges in Ideas 12 & 14) with crisp enterprise vector icons (Cluster / Node / Sub-Node / Document).
+   - **Caption + Toggle Row:** Render `.radar-caption-row` (`display: flex; align-items: center; justify-content: center; gap: 8px;`) with the caption text (`"That man is playing Galaga!"` / `"Boss Mode Enabled"`) and a sleek compact toggle switch right beside it.
+   - **Zero-Latency Instant Switch:** Toggling flips `bossMode`, saves to `localStorage`, toggles `document.body.classList.toggle('boss-mode', bossMode)`, swaps the active visualizer, and re-renders immediately.
+
+---
+
+## Idea 16: Custom "Antigravity Captain America Shield" Emblem
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Master SVG asset: [assets/logo.svg](file:///home/gabriel/Projects/shields_of_antigravity/assets/logo.svg)
+  - Desktop & Mobile topbar emblems: `.emblem` ([L783](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L783)) and `.m-emblem` ([L703](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L703)) in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Build inlining (optional single source of truth): `ui/build` script if inlining `assets/logo.svg` as `__SHIELD_LOGO__`
+  - **Idea 15 (Boss Mode) Synergy:** Shown in normal mode; swaps to the neutral geometric corporate emblem when **Boss Mode** is enabled.
+- **Locked Decisions:**
+  - **Color Palette:** **Classic Captain America** — crimson red outer & inner rings (`#dc2626` / `#b91c1c`), crisp silver/white middle ring (`#f8fafc` / `#cbd5e1`), deep navy center disc (`#1d4ed8` / `#1e3a8a`), with the **Antigravity logo** centered in crisp white/silver replacing the star.
+  - **Style:** **Clean, bold vector-based SVG** (`viewBox="0 0 64 64"`) with crisp geometry and subtle specular rim highlights so it looks awesome at 40px (Desktop), 28px (Mobile), and large sizes (README / future PWA icon) without muddiness.
+
+### Implementation Plan
+1. **Design & Save Master Vector (`assets/logo.svg`):**
+   - Author a clean, self-contained `64×64` SVG with classic Captain America concentric rings (red → silver/white → red → navy center) and the stylized **Antigravity logo** centered inside the navy field in crisp white/silver.
+2. **Wire into Desktop & Mobile Topbars (`ui/src/main.ts`):**
+   - Replace both inline `<svg class="emblem">` blocks (`L703` & `L783`) with a shared `renderEmblem(bossMode)` helper (either inlined from `assets/logo.svg` at build time or shared SVG string) so Desktop, Mobile, and `assets/logo.svg` stay 100% in sync.
+   - Preserve subtle hover/glow styling in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html) if desired.
