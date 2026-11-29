@@ -1158,6 +1158,121 @@ def _load_conversation_names() -> Dict[str, str]:
     return names
 
 
+_TRANSCRIPT_META_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+
+
+def _scan_transcript_full_meta(
+    conv_id: str,
+    transcript: Path,
+    mtime: float,
+    size: int,
+) -> Dict[str, Any]:
+    """Full-transcript extraction of skills, agents, subagents, swarm state, and per-entry token/model usage.
+    Cached by (mtime, size) so unchanged transcripts cost ~0ms on subsequent polls.
+    """
+    cached = _TRANSCRIPT_META_CACHE.get(conv_id)
+    if cached and cached[0] == mtime and cached[1] == size:
+        return cached[2]
+
+    skills: List[str] = []
+    custom_agents: List[str] = []
+    subagents: List[Dict[str, str]] = []
+    seen_sub_keys: set = set()
+    is_swarm = False
+    lead_model = ""
+    total_in = 0
+    total_out = 0
+    total_cached = 0
+    usage_entries: List[Tuple[str, int, int, int]] = []
+
+    try:
+        with transcript.open("r", encoding="utf-8", errors="replace") as f:
+            for raw_ln in f:
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                try:
+                    entry = json.loads(ln)
+                except Exception:
+                    continue
+
+                etype = str(entry.get("type", ""))
+                em = str(entry.get("model") or "").strip()
+                if em:
+                    lead_model = em
+
+                in_tok = entry.get("input_tokens") if isinstance(entry.get("input_tokens"), int) else 0
+                out_tok = entry.get("output_tokens") if isinstance(entry.get("output_tokens"), int) else 0
+                cache_tok = entry.get("cache_read_tokens") if isinstance(entry.get("cache_read_tokens"), int) else 0
+                if in_tok or out_tok or cache_tok:
+                    total_in += in_tok
+                    total_out += out_tok
+                    total_cached += cache_tok
+                    usage_entries.append((em or lead_model, in_tok, out_tok, cache_tok))
+
+                if etype == "USER_INPUT":
+                    content_str = str(entry.get("content", ""))
+                    if re.search(r"(?:^|\s)/swarm\b", content_str):
+                        is_swarm = True
+
+                tool_calls = entry.get("tool_calls")
+                if not isinstance(tool_calls, list):
+                    continue
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name", ""))
+                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+
+                    if tname == "swarm":
+                        is_swarm = True
+                    elif tname in ("read_file", "view_file"):
+                        p = _strip_quotes(args.get("Path") or args.get("AbsolutePath") or "")
+                        if p:
+                            p_norm = p.replace("\\", "/")
+                            if p_norm.endswith("/SKILL.md"):
+                                parts = [seg for seg in p_norm.split("/") if seg]
+                                if len(parts) >= 2:
+                                    slug = parts[-2]
+                                    if slug and slug not in skills:
+                                        skills.append(slug)
+                            else:
+                                m_ag = re.search(r"(?:^|/)(?:\.agent/)?agents/([^/]+)\.md$", p_norm)
+                                if m_ag:
+                                    aname = m_ag.group(1).strip()
+                                    if aname and aname not in custom_agents:
+                                        custom_agents.append(aname)
+                    elif tname == "define_subagent":
+                        aname = _strip_quotes(args.get("Name", "")).strip()
+                        if aname and aname not in custom_agents:
+                            custom_agents.append(aname)
+                    elif tname == "invoke_subagent":
+                        st = _strip_quotes(args.get("TypeName", "")).strip() or "subagent"
+                        sr = _strip_quotes(args.get("Role", "")).strip() or st
+                        sm = _strip_quotes(args.get("Model", "")).strip()
+                        key = (st.lower(), sr.lower())
+                        if key not in seen_sub_keys:
+                            seen_sub_keys.add(key)
+                            item: Dict[str, str] = {"type": st, "role": sr}
+                            if sm and sm != "inherit":
+                                item["model"] = sm
+                            subagents.append(item)
+    except Exception as exc:
+        logger.debug("Full transcript meta scan failed for %s: %s", conv_id, exc)
+
+    meta = {
+        "skills": skills,
+        "customAgents": custom_agents,
+        "subagents": subagents,
+        "isSwarm": is_swarm,
+        "leadModel": lead_model,
+        "tokens": {"input": total_in, "output": total_out, "cached": total_cached},
+        "usageEntries": usage_entries,
+    }
+    _TRANSCRIPT_META_CACHE[conv_id] = (mtime, size, meta)
+    return meta
+
+
 def _inspect_conversation(
     conv_dir: Path,
     now: float,
@@ -1171,8 +1286,11 @@ def _inspect_conversation(
     try:
         st = transcript.stat()
         mtime = st.st_mtime
+        size = st.st_size
     except OSError:
         return None
+
+    full_meta = _scan_transcript_full_meta(conv_dir.name, transcript, mtime, size)
 
     first_line, tail_lines = _read_tail_lines(transcript)
     entries: List[Dict[str, Any]] = []
@@ -1384,6 +1502,13 @@ def _inspect_conversation(
     if not conv_name:
         conv_name = (initial_prompt[:72] + ("…" if len(initial_prompt) > 72 else "")) if initial_prompt else f"Conversation {conv_id[:8].upper()}"
 
+    final_model = model_name or full_meta.get("leadModel") or "unknown"
+    final_tokens = full_meta.get("tokens") or {
+        "input": total_input_tokens,
+        "output": total_output_tokens,
+        "cached": total_cached_tokens,
+    }
+
     return {
         "id": conv_id,
         "shortId": conv_id[:8].upper(),
@@ -1397,18 +1522,18 @@ def _inspect_conversation(
         "state": state,
         "task": current_task,
         "prompt": initial_prompt or "Untitled operation",
-        "model": model_name or "unknown",
+        "model": final_model,
+        "leadModel": full_meta.get("leadModel") or final_model,
+        "isSwarm": bool(full_meta.get("isSwarm")),
+        "skills": full_meta.get("skills") or [],
+        "customAgents": full_meta.get("customAgents") or [],
         "steps": latest_steps,
         "stepCount": step_count,
         "lastTool": latest_tool_summary or latest_tool or "",
-        "subagents": subagents,
+        "subagents": full_meta.get("subagents") or [],
         "artifacts": artifacts[:20],
         "artifactCount": len(artifacts),
-        "tokens": {
-            "input": total_input_tokens,
-            "output": total_output_tokens,
-            "cached": total_cached_tokens,
-        },
+        "tokens": final_tokens,
         "ageSeconds": round(age_seconds, 1),
         "updatedAt": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
     }
