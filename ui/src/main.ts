@@ -10,6 +10,7 @@ import { renderMarkdown } from './markdown';
 
 declare const __GAUNTLET_ICON__: string;
 declare const __WRENCH_ICON__: string;
+declare const __SHIELD_LOGO__: string;
 declare const __FORGEJO_LOGO__: string;
 declare const __FORGEJO_ACTIONS_ICON__: string;
 declare const __PR_ICON__: string;
@@ -384,11 +385,15 @@ function renderEmblem(mobile = false): string {
       <line x1="24" y1="42" x2="40" y2="42" stroke="rgba(148,163,184,0.45)" stroke-width="1.5"/>
     </svg>`;
   }
+  if (__SHIELD_LOGO__) {
+    return __SHIELD_LOGO__.replace('<svg ', `<svg class="${cls}" `);
+  }
   return `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-    <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
-    <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
-    <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
-    <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
+    <circle cx="32" cy="32" r="30" fill="#dc2626"/>
+    <circle cx="32" cy="32" r="24" fill="#f8fafc"/>
+    <circle cx="32" cy="32" r="19" fill="#dc2626"/>
+    <circle cx="32" cy="32" r="13.5" fill="#1d4ed8"/>
+    <path d="M32 21.5 L40.6 39.2 L36.6 39.2 L32 29.4 L27.4 39.2 L23.4 39.2 Z" fill="#f8fafc"/>
   </svg>`;
 }
 

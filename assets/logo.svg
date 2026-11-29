@@ -1,7 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <circle cx="64" cy="64" r="52" fill="#0B1324" stroke="#38BDF8" stroke-width="5"/>
-  <circle cx="64" cy="64" r="41" fill="none" stroke="#38BDF8" stroke-width="2" stroke-dasharray="7 5" opacity="0.75"/>
-  <path d="M64 26 L94 44 L86 84 L64 100 L42 84 L34 44 Z" fill="#13294B" stroke="#38BDF8" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M64 38 L78 58 L64 84 L50 58 Z" fill="#38BDF8"/>
-  <circle cx="64" cy="58" r="5" fill="#0B1324"/>
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <radialGradient id="capRed" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="55%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#991b1b"/>
+    </radialGradient>
+    <radialGradient id="capSilver" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </radialGradient>
+    <radialGradient id="capNavy" cx="38%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="60%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
+    </radialGradient>
+    <linearGradient id="capRim" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.55)"/>
+      <stop offset="50%" stop-color="rgba(255,255,255,0.08)"/>
+      <stop offset="100%" stop-color="rgba(0,0,0,0.28)"/>
+    </linearGradient>
+  </defs>
+  <!-- Classic Captain America concentric rings -->
+  <circle cx="32" cy="32" r="30" fill="url(#capRed)" stroke="url(#capRim)" stroke-width="1.4"/>
+  <circle cx="32" cy="32" r="24.2" fill="url(#capSilver)"/>
+  <circle cx="32" cy="32" r="19" fill="url(#capRed)"/>
+  <circle cx="32" cy="32" r="13.5" fill="url(#capNavy)" stroke="rgba(248,250,252,0.45)" stroke-width="0.9"/>
+  <!-- Stylized Antigravity mark centered in crisp white/silver -->
+  <path d="M32 21.5 L40.6 39.2 L36.6 39.2 L32 29.4 L27.4 39.2 L23.4 39.2 Z" fill="#f8fafc"/>
+  <path d="M26.6 35.4 Q32 31.8 37.4 35.4" stroke="#e2e8f0" stroke-width="2.1" stroke-linecap="round" fill="none"/>
+  <circle cx="32" cy="24.2" r="1.4" fill="#ffffff"/>
 </svg>
