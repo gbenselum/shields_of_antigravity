@@ -3,14 +3,20 @@
 MCP App server for monitoring Antigravity agents and conversations in real time.
 """
 
+import base64
 import json
 import logging
 import os
 import re
+import sqlite3
+import ssl
 import subprocess
 import sys
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +26,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 APP_URI = "ui://shield/app.html"
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "dist" / "app.html"
 BRAIN_DIR = Path(os.environ.get("ANTIGRAVITY_BRAIN_DIR", str(Path.home() / ".gemini" / "antigravity" / "brain")))
+APP_DATA_DIR = BRAIN_DIR.parent
 LOG_PATH = Path(os.environ.get("SHIELD_LOG_PATH", str(PLUGIN_ROOT / "shield.log")))
 
 logger = logging.getLogger("shield")
@@ -102,35 +109,446 @@ def _extract_project_from_path(raw_path: str) -> Optional[str]:
     return None
 
 
-def _read_git_config_github(git_cfg: Path) -> str:
+def _load_dotenv() -> Dict[str, str]:
+    """Load KEY=VALUE pairs from PLUGIN_ROOT/.env without external dependencies."""
+    vals: Dict[str, str] = {}
+    env_path = PLUGIN_ROOT / ".env"
+    if not env_path.is_file():
+        return vals
     try:
-        text = git_cfg.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r'\[remote\s+"origin"\][^\[]*?url\s*=\s*(\S+)', text, re.DOTALL)
-        if not m:
-            m = re.search(r'url\s*=\s*(\S*github\.com\S+)', text)
-        if m:
-            raw = m.group(1).strip()
-            if raw.startswith("git@github.com:"):
-                raw = "https://github.com/" + raw[len("git@github.com:"):]
-            elif raw.startswith("ssh://git@github.com/"):
-                raw = "https://github.com/" + raw[len("ssh://git@github.com/"):]
-            if "github.com/" in raw:
-                if raw.endswith(".git"):
-                    raw = raw[:-4]
-                return raw
+        for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                v = v[1:-1]
+            if k:
+                vals[k] = v
+    except Exception as exc:
+        logger.debug("Could not read .env: %s", exc)
+    return vals
+
+
+_DOTENV = _load_dotenv()
+
+
+def _cfg(key: str, default: str = "") -> str:
+    val = os.environ.get(key)
+    if val is not None and val != "":
+        return val
+    return _DOTENV.get(key, default)
+
+
+def _load_fj_cli_token(hosts: List[str]) -> str:
+    """Fallback: read token from forgejo-cli (~/.local/share/forgejo-cli/keys.json) if present."""
+    xdg = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+    keys_path = Path(xdg) / "forgejo-cli" / "keys.json"
+    if not keys_path.is_file():
+        return ""
+    try:
+        data = json.loads(keys_path.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(data, dict):
+            for h in hosts:
+                entry = data.get(h) or data.get(f"https://{h}") or data.get(f"http://{h}")
+                if isinstance(entry, dict) and entry.get("token"):
+                    return str(entry["token"])
+                if isinstance(entry, str) and entry:
+                    return entry
+            for entry in data.values():
+                if isinstance(entry, dict) and entry.get("token"):
+                    return str(entry["token"])
     except Exception:
         pass
     return ""
 
 
-def _find_github_url(project_path: str, project_name: str = "") -> str:
+def _get_forgejo_config() -> Dict[str, Any]:
+    local_host = _cfg("FORGEJO_LOCAL_HOST").strip().rstrip("/")
+    tailnet_host = _cfg("FORGEJO_TAILNET_HOST").strip().rstrip("/")
+    ssh_host = _cfg("FORGEJO_SSH_HOST").strip().rstrip("/")
+    scheme = (_cfg("FORGEJO_SCHEME", "https") or "https").strip().lower()
+    if scheme not in ("http", "https"):
+        scheme = "https"
+    insecure_tls = _cfg("FORGEJO_INSECURE_TLS", "false").strip().lower() in ("1", "true", "yes")
+
+    hosts: List[str] = []
+    for raw_h in (local_host, tailnet_host, ssh_host):
+        if not raw_h:
+            continue
+        cleaned = re.sub(r"^https?://", "", raw_h).strip("/")
+        if cleaned and cleaned not in hosts:
+            hosts.append(cleaned)
+
+    token = _cfg("FORGEJO_TOKEN").strip()
+    if not token and hosts:
+        token = _load_fj_cli_token(hosts)
+
+    user = _cfg("FORGEJO_USER").strip()
+    password = _cfg("FORGEJO_PASSWORD").strip()
+
+    return {
+        "configured": bool(hosts),
+        "hosts": hosts,
+        "localHost": re.sub(r"^https?://", "", local_host).strip("/") if local_host else "",
+        "tailnetHost": re.sub(r"^https?://", "", tailnet_host).strip("/") if tailnet_host else "",
+        "scheme": scheme,
+        "insecureTls": insecure_tls,
+        "token": token,
+        "user": user,
+        "password": password,
+    }
+
+
+def _cfg_float(key: str, default: float) -> float:
+    raw = _cfg(key, "")
+    if not raw:
+        return default
+    try:
+        return max(5.0, float(raw))
+    except Exception:
+        return default
+
+
+FORGEJO_BASE_TTL = 600.0
+FORGEJO_ACTIONS_IDLE_TTL = _cfg_float("FORGEJO_POLL_ACTIONS_SECONDS", 120.0)
+FORGEJO_ACTIONS_RUNNING_TTL = _cfg_float("FORGEJO_POLL_ACTIONS_RUNNING_SECONDS", 30.0)
+FORGEJO_COUNTS_TTL = _cfg_float("FORGEJO_POLL_COUNTS_SECONDS", 180.0)
+FORGEJO_NOTIFS_TTL = _cfg_float("FORGEJO_POLL_NOTIFS_SECONDS", 120.0)
+
+_FORGEJO_BASE_CACHE: Tuple[float, str] = (0.0, "")
+_FORGEJO_ACTIONS_CACHE: Dict[str, Tuple[float, str, bool]] = {}
+_FORGEJO_COUNTS_CACHE: Dict[str, Tuple[float, int, int]] = {}
+_FORGEJO_NOTIF_CACHE: Tuple[float, int, List[Dict[str, Any]]] = (0.0, 0, [])
+_FORGEJO_CIRCUIT: Dict[str, Any] = {
+    "offline": False,
+    "openedAt": 0.0,
+    "retryAt": 0.0,
+    "failures": 0,
+    "lastError": "",
+    "lastDetail": "",
+}
+
+
+def _forgejo_auth_header(cfg: Dict[str, Any]) -> Optional[str]:
+    if cfg.get("token"):
+        return f"token {cfg['token']}"
+    if cfg.get("user") and cfg.get("password"):
+        raw = f"{cfg['user']}:{cfg['password']}".encode("utf-8")
+        return "Basic " + base64.b64encode(raw).decode("ascii")
+    return None
+
+
+def _forgejo_ssl_context(insecure: bool) -> Optional[ssl.SSLContext]:
+    if insecure:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return None
+
+
+def _forgejo_candidate_bases(cfg: Dict[str, Any], host_hint: str = "") -> List[str]:
+    hosts: List[str] = []
+    if host_hint:
+        h_clean = re.sub(r"^https?://", "", host_hint).strip("/")
+        if h_clean:
+            hosts.append(h_clean)
+    for h in cfg.get("hosts") or []:
+        if h not in hosts:
+            hosts.append(h)
+
+    primary_scheme = cfg.get("scheme", "https")
+    alt_scheme = "http" if primary_scheme == "https" else "https"
+    bases: List[str] = []
+    for h in hosts:
+        bases.append(f"{primary_scheme}://{h}")
+        bases.append(f"{alt_scheme}://{h}")
+    return bases
+
+
+def _urlopen_with_hard_timeout(
+    req: urllib.request.Request,
+    timeout: float,
+    ssl_ctx: Optional[ssl.SSLContext],
+) -> Tuple[Optional[str], Optional[Exception]]:
+    """Run urllib.request.urlopen in a daemon thread so stalled DNS/getaddrinfo
+    cannot block the MCP stdio loop beyond `timeout` seconds.
+    """
+    result: Dict[str, Any] = {"raw": None, "exc": None}
+
+    def _worker() -> None:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+                result["raw"] = resp.read().decode("utf-8", errors="replace").strip()
+        except Exception as exc:
+            result["exc"] = exc
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(timeout + 0.3)
+    if t.is_alive():
+        return None, TimeoutError(f"Connection timed out after {timeout:.1f}s")
+    return result["raw"], result["exc"]
+
+
+def _forgejo_mark_online() -> None:
+    global _FORGEJO_NOTIF_CACHE
+    if _FORGEJO_CIRCUIT["offline"]:
+        logger.info("Forgejo host is back online")
+        _FORGEJO_ACTIONS_CACHE.clear()
+        _FORGEJO_COUNTS_CACHE.clear()
+        _FORGEJO_NOTIF_CACHE = (0.0, 0, [])
+    _FORGEJO_CIRCUIT["offline"] = False
+    _FORGEJO_CIRCUIT["openedAt"] = 0.0
+    _FORGEJO_CIRCUIT["retryAt"] = 0.0
+    _FORGEJO_CIRCUIT["failures"] = 0
+    _FORGEJO_CIRCUIT["lastError"] = ""
+    _FORGEJO_CIRCUIT["lastDetail"] = ""
+
+
+def _forgejo_mark_offline(hosts: List[str], detail: str) -> str:
+    global _FORGEJO_BASE_CACHE
+    now = time.time()
+    failures = int(_FORGEJO_CIRCUIT.get("failures", 0)) + 1
+    cooldown = min(300.0, 60.0 * (2 ** min(failures - 1, 3)))
+    hosts_str = ", ".join(hosts) if hosts else "configured host"
+    clean_err = f"Unable to reach Forgejo host ({hosts_str})"
+    was_offline = bool(_FORGEJO_CIRCUIT.get("offline"))
+    _FORGEJO_CIRCUIT["offline"] = True
+    _FORGEJO_CIRCUIT["openedAt"] = now
+    _FORGEJO_CIRCUIT["retryAt"] = now + cooldown
+    _FORGEJO_CIRCUIT["failures"] = failures
+    _FORGEJO_CIRCUIT["lastError"] = clean_err
+    _FORGEJO_CIRCUIT["lastDetail"] = detail
+    _FORGEJO_BASE_CACHE = (0.0, "")
+    if not was_offline:
+        logger.warning("%s — pausing Forgejo polling for %ds (%s)", clean_err, int(cooldown), detail)
+    else:
+        logger.debug("%s — still offline, next retry in %ds (%s)", clean_err, int(cooldown), detail)
+    return clean_err
+
+
+def _forgejo_request(
+    api_path: str,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    host_hint: str = "",
+    timeout: float = 1.2,
+    force: bool = False,
+) -> Tuple[Optional[Any], str, Optional[str]]:
+    """Call Forgejo REST API v1 with automatic host/scheme fallback and circuit breaker.
+    Returns (parsed_json, active_base_url, error_message).
+    """
+    global _FORGEJO_BASE_CACHE
+    cfg = _get_forgejo_config()
+    if not cfg["configured"]:
+        return None, "", "Forgejo not configured"
+
+    now = time.time()
+    if not force and _FORGEJO_CIRCUIT["offline"] and now < float(_FORGEJO_CIRCUIT["retryAt"]):
+        return None, "", str(_FORGEJO_CIRCUIT["lastError"] or "Unable to reach Forgejo host")
+
+    candidates: List[str] = []
+    if _FORGEJO_BASE_CACHE[1] and (now - _FORGEJO_BASE_CACHE[0]) < FORGEJO_BASE_TTL:
+        candidates.append(_FORGEJO_BASE_CACHE[1])
+    for b in _forgejo_candidate_bases(cfg, host_hint=host_hint):
+        if b not in candidates:
+            candidates.append(b)
+
+    auth_hdr = _forgejo_auth_header(cfg)
+    uses_basic_auth = bool(auth_hdr and auth_hdr.startswith("Basic "))
+    data_bytes = json.dumps(body).encode("utf-8") if body is not None else None
+    ssl_ctx = _forgejo_ssl_context(cfg["insecureTls"])
+    last_err = ""
+    unreachable_hosts: set = set()
+    # Basic Auth runs bcrypt/PBKDF2 on the Forgejo host (1.5-2.5s on Raspberry Pi); PATs respond in <50ms
+    min_auth_timeout = 3.5 if uses_basic_auth else 1.5
+    per_try_timeout = max(timeout, min_auth_timeout) if not force else max(timeout, min_auth_timeout + 1.0)
+    deadline = time.monotonic() + (per_try_timeout + 2.0 if not force else per_try_timeout + 3.0)
+
+    for base in candidates:
+        host_part = re.sub(r"^https?://", "", base).split("/", 1)[0].lower()
+        if host_part in unreachable_hosts:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.15:
+            break
+        attempt_timeout = min(per_try_timeout, remaining)
+
+        url = f"{base}/api/v1{api_path}"
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "shield-antigravity-plugin",
+        }
+        if auth_hdr:
+            headers["Authorization"] = auth_hdr
+        if data_bytes is not None:
+            headers["Content-Type"] = "application/json"
+
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+        raw, exc = _urlopen_with_hard_timeout(req, timeout=attempt_timeout, ssl_ctx=ssl_ctx)
+        if exc is None:
+            _FORGEJO_BASE_CACHE = (now, base)
+            _forgejo_mark_online()
+            if not raw:
+                return {}, base, None
+            try:
+                return json.loads(raw), base, None
+            except Exception as parse_exc:
+                return None, base, f"Invalid JSON from {base}{api_path}: {parse_exc}"
+
+        if isinstance(exc, urllib.error.HTTPError):
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:160]
+            except Exception:
+                pass
+            last_err = f"HTTP {exc.code} on {base}{api_path}: {err_body}"
+            ctype = ""
+            try:
+                ctype = str(exc.headers.get("Content-Type", "")).lower() if exc.headers else ""
+            except Exception:
+                pass
+            # A plain-text 404 (e.g. Traefik/Nginx default ingress 404) means this host isn't serving Forgejo — try next candidate
+            is_proxy_404 = exc.code == 404 and "json" not in ctype and not err_body.lstrip().startswith(("{", "["))
+            if is_proxy_404:
+                continue
+            # If Forgejo itself responded with 4xx (e.g. 401/403/404 JSON/405), the host IS reachable; don't hammer other hosts
+            if exc.code in (400, 401, 403, 404, 405, 409, 422):
+                _FORGEJO_BASE_CACHE = (now, base)
+                _forgejo_mark_online()
+                return None, base, last_err
+        else:
+            last_err = f"{base}: {exc}"
+            # If the host itself timed out or failed DNS/route, skip trying the alternate scheme on that same host
+            err_low = str(exc).lower()
+            is_tls_or_port = any(k in err_low for k in ("ssl", "tls", "wrong version", "connection refused"))
+            if not is_tls_or_port:
+                unreachable_hosts.add(host_part)
+            continue
+
+    clean_err = _forgejo_mark_offline(cfg.get("hosts") or [], last_err or "Connection failed")
+    return None, "", clean_err
+
+
+def _parse_remote_url(raw: str) -> Optional[Tuple[str, str, str]]:
+    """Parse git remote URL into (host, owner, repo)."""
+    s = raw.strip()
+    if not s:
+        return None
+    if s.endswith(".git"):
+        s = s[:-4]
+    s = s.rstrip("/")
+
+    # ssh://git@host[:port]/owner/repo or https://host[:port]/owner/repo
+    if "://" in s:
+        parsed = urllib.parse.urlparse(s)
+        host = parsed.netloc
+        if "@" in host:
+            host = host.split("@", 1)[1]
+        path_parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if host and len(path_parts) >= 2:
+            return host, path_parts[0], path_parts[1]
+        return None
+
+    # SCP-like syntax: git@host:owner/repo
+    m = re.match(r"^(?:[^@]+@)?([^:]+):(.+)$", s)
+    if m:
+        host = m.group(1).strip()
+        path_parts = [p for p in m.group(2).strip("/").split("/") if p]
+        if host and len(path_parts) >= 2:
+            return host, path_parts[0], path_parts[1]
+    return None
+
+
+def _host_matches(remote_host: str, configured_hosts: List[str]) -> bool:
+    rh = remote_host.lower()
+    rh_no_port = rh.split(":", 1)[0]
+    for ch in configured_hosts:
+        c = ch.lower()
+        c_no_port = c.split(":", 1)[0]
+        if rh == c or rh_no_port == c_no_port:
+            return True
+    return False
+
+
+def _read_git_config_forge(git_cfg: Path) -> Optional[Dict[str, Any]]:
+    cfg = _get_forgejo_config()
+    forgejo_hosts = cfg.get("hosts") or []
+    try:
+        text = git_cfg.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+
+    # Collect remotes, preferring origin, then forgejo, then any other
+    remotes: List[Tuple[str, str]] = []
+    current_remote = ""
+    for line in text.splitlines():
+        m_sec = re.match(r'^\s*\[remote\s+"([^"]+)"\]', line)
+        if m_sec:
+            current_remote = m_sec.group(1)
+            continue
+        if line.strip().startswith("["):
+            current_remote = ""
+            continue
+        if current_remote:
+            m_url = re.match(r"^\s*url\s*=\s*(\S+)", line)
+            if m_url:
+                remotes.append((current_remote, m_url.group(1).strip()))
+
+    def _priority(item: Tuple[str, str]) -> int:
+        name = item[0].lower()
+        if name == "origin":
+            return 0
+        if name == "forgejo":
+            return 1
+        return 2
+
+    remotes.sort(key=_priority)
+
+    for _, raw_url in remotes:
+        parsed = _parse_remote_url(raw_url)
+        if not parsed:
+            continue
+        host, owner, repo = parsed
+        if host.lower() == "github.com":
+            web_url = f"https://github.com/{owner}/{repo}"
+            return {
+                "provider": "github",
+                "host": "github.com",
+                "owner": owner,
+                "repo": repo,
+                "webUrl": web_url,
+                "actionsUrl": f"{web_url}/actions",
+            }
+        if forgejo_hosts and _host_matches(host, forgejo_hosts):
+            # Prefer active base URL if known, otherwise scheme + local/matched host
+            base_host = cfg.get("localHost") or host
+            active_base = _FORGEJO_BASE_CACHE[1] or f"{cfg['scheme']}://{base_host}"
+            web_url = f"{active_base}/{owner}/{repo}"
+            return {
+                "provider": "forgejo",
+                "host": host,
+                "owner": owner,
+                "repo": repo,
+                "webUrl": web_url,
+                "actionsUrl": f"{web_url}/actions",
+                "pullsUrl": f"{web_url}/pulls",
+                "issuesUrl": f"{web_url}/issues",
+            }
+    return None
+
+
+def _find_forge_info(project_path: str, project_name: str = "") -> Optional[Dict[str, Any]]:
     candidates: List[Path] = []
     if project_path:
         p = Path(project_path)
         if p.exists():
             candidates.append(p if p.is_dir() else p.parent)
 
-    # Also check mounted volumes if the path doesn't exist locally (e.g. moved to external drive)
     if not candidates and project_name and not project_name.startswith("plugin:"):
         volumes = Path("/Volumes")
         if volumes.is_dir():
@@ -149,19 +567,419 @@ def _find_github_url(project_path: str, project_name: str = "") -> str:
         for _ in range(6):
             git_cfg = cur / ".git" / "config"
             if git_cfg.is_file():
-                url = _read_git_config_github(git_cfg)
-                if url:
-                    return url
+                info = _read_git_config_forge(git_cfg)
+                if info:
+                    return info
                 break
             if cur.parent == cur:
                 break
             cur = cur.parent
-    return ""
+    return None
+
+
+def _check_forgejo_actions(owner: str, repo: str, host: str = "") -> Tuple[str, bool]:
+    """Return (actionsStatus, actionsRunning) for a Forgejo repo."""
+    key = f"{owner}/{repo}"
+    now = time.time()
+    cached = _FORGEJO_ACTIONS_CACHE.get(key)
+    if cached:
+        ttl = FORGEJO_ACTIONS_RUNNING_TTL if cached[2] else FORGEJO_ACTIONS_IDLE_TTL
+        if (now - cached[0]) < ttl:
+            return cached[1], cached[2]
+
+    status = "idle"
+    running = False
+    data, _, err = _forgejo_request(f"/repos/{owner}/{repo}/actions/tasks?limit=5", host_hint=host, timeout=1.5)
+    if isinstance(data, dict):
+        runs = data.get("workflow_runs") or []
+        if isinstance(runs, list) and runs:
+            for r in runs:
+                st = str(r.get("status", "")).lower()
+                if st in ("running", "queued", "waiting", "pending", "in_progress"):
+                    status = "running"
+                    running = True
+                    break
+            if not running:
+                latest_st = str(runs[0].get("status", "")).lower()
+                if latest_st in ("success", "completed"):
+                    status = "success"
+                elif latest_st in ("failure", "failed", "error", "cancelled", "timed_out"):
+                    status = "failure"
+    elif err:
+        logger.debug("Forgejo actions check for %s: %s", key, err)
+
+    _FORGEJO_ACTIONS_CACHE[key] = (now, status, running)
+    return status, running
+
+
+def _check_forgejo_counts(owner: str, repo: str, host: str = "") -> Tuple[int, int]:
+    """Return (openPrs, openIssues) for a Forgejo repo using a single lightweight metadata call."""
+    key = f"{owner}/{repo}"
+    now = time.time()
+    cached = _FORGEJO_COUNTS_CACHE.get(key)
+    if cached and (now - cached[0]) < FORGEJO_COUNTS_TTL:
+        return cached[1], cached[2]
+
+    open_prs = 0
+    open_issues = 0
+    repo_data, _, _ = _forgejo_request(f"/repos/{owner}/{repo}", host_hint=host, timeout=1.5)
+    if isinstance(repo_data, dict):
+        open_prs = int(repo_data.get("open_pr_counter") or 0)
+        open_issues = int(repo_data.get("open_issues_count") or 0)
+
+    _FORGEJO_COUNTS_CACHE[key] = (now, open_prs, open_issues)
+    return open_prs, open_issues
+
+
+def _get_forgejo_notifications() -> Dict[str, Any]:
+    global _FORGEJO_NOTIF_CACHE
+    cfg = _get_forgejo_config()
+    if not cfg["configured"]:
+        return {
+            "configured": False,
+            "offline": False,
+            "error": "",
+            "retryInSeconds": 0,
+            "webUrl": "",
+            "unreadNotifications": 0,
+            "notifications": [],
+        }
+
+    now = time.time()
+    base_url = _FORGEJO_BASE_CACHE[1] or (f"{cfg['scheme']}://{cfg['localHost'] or cfg['hosts'][0]}")
+
+    # If circuit breaker is open and still in cooldown, return immediately without polling
+    if _FORGEJO_CIRCUIT["offline"] and now < float(_FORGEJO_CIRCUIT["retryAt"]):
+        return {
+            "configured": True,
+            "offline": True,
+            "error": str(_FORGEJO_CIRCUIT["lastError"] or "Unable to reach Forgejo host"),
+            "retryInSeconds": max(1, int(round(float(_FORGEJO_CIRCUIT["retryAt"]) - now))),
+            "webUrl": base_url,
+            "unreadNotifications": 0,
+            "notifications": [],
+        }
+
+    # If online and notification cache is fresh, return cached notifications
+    if not _FORGEJO_CIRCUIT["offline"] and (now - _FORGEJO_NOTIF_CACHE[0]) < FORGEJO_NOTIFS_TTL:
+        return {
+            "configured": True,
+            "offline": False,
+            "error": "",
+            "retryInSeconds": 0,
+            "webUrl": base_url,
+            "unreadNotifications": _FORGEJO_NOTIF_CACHE[1],
+            "notifications": _FORGEJO_NOTIF_CACHE[2],
+        }
+
+    items: List[Dict[str, Any]] = []
+    data, active_base, err = _forgejo_request("/notifications?status-types=unread&limit=15", timeout=1.2)
+    if active_base:
+        base_url = active_base
+
+    if _FORGEJO_CIRCUIT["offline"]:
+        return {
+            "configured": True,
+            "offline": True,
+            "error": str(_FORGEJO_CIRCUIT["lastError"] or err or "Unable to reach Forgejo host"),
+            "retryInSeconds": max(1, int(round(float(_FORGEJO_CIRCUIT["retryAt"]) - time.time()))),
+            "webUrl": base_url,
+            "unreadNotifications": 0,
+            "notifications": [],
+        }
+
+    if isinstance(data, list):
+        for n in data[:10]:
+            subj = n.get("subject") or {}
+            repo_obj = n.get("repository") or {}
+            items.append({
+                "id": n.get("id"),
+                "title": str(subj.get("title", "")),
+                "type": str(subj.get("type", "")),
+                "url": str(subj.get("html_url") or repo_obj.get("html_url") or base_url),
+                "repo": str(repo_obj.get("full_name", "")),
+                "updatedAt": str(n.get("updated_at", "")),
+            })
+        count = len(data)
+    else:
+        count = 0
+
+    _FORGEJO_NOTIF_CACHE = (now, count, items)
+    return {
+        "configured": True,
+        "offline": False,
+        "error": "",
+        "retryInSeconds": 0,
+        "webUrl": base_url,
+        "unreadNotifications": count,
+        "notifications": items,
+    }
+
+
+def get_forgejo_repo_details(owner: str, repo: str, host: str = "") -> Dict[str, Any]:
+    """Fetch detailed Forgejo Actions runs, open PRs, and open issues for the drawer."""
+    if not owner or not repo:
+        return {"ok": False, "error": "owner and repo are required", "runs": [], "pulls": [], "issues": []}
+
+    runs_out: List[Dict[str, Any]] = []
+    pulls_out: List[Dict[str, Any]] = []
+    issues_out: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    runs_data, base_url, err_runs = _forgejo_request(
+        f"/repos/{owner}/{repo}/actions/tasks?limit=10", host_hint=host, timeout=3.5
+    )
+    if isinstance(runs_data, dict):
+        for r in (runs_data.get("workflow_runs") or [])[:10]:
+            runs_out.append({
+                "id": r.get("id"),
+                "runNumber": r.get("run_number"),
+                "name": str(r.get("name") or r.get("display_title") or "Workflow"),
+                "status": str(r.get("status") or "unknown").lower(),
+                "branch": str(r.get("head_branch") or ""),
+                "url": str(r.get("url") or (f"{base_url}/{owner}/{repo}/actions" if base_url else "")),
+                "updatedAt": str(r.get("updated_at") or r.get("created_at") or ""),
+            })
+    elif err_runs and "404" not in err_runs:
+        errors.append(err_runs)
+
+    pulls_data, base_pr, err_prs = _forgejo_request(
+        f"/repos/{owner}/{repo}/pulls?state=open&limit=15", host_hint=host, timeout=3.5
+    )
+    if base_pr:
+        base_url = base_pr
+    if isinstance(pulls_data, list):
+        for pr in pulls_data[:15]:
+            pulls_out.append({
+                "number": pr.get("number"),
+                "title": str(pr.get("title") or ""),
+                "user": str((pr.get("user") or {}).get("login") or ""),
+                "head": str((pr.get("head") or {}).get("ref") or ""),
+                "base": str((pr.get("base") or {}).get("ref") or ""),
+                "mergeable": bool(pr.get("mergeable", True)),
+                "url": str(pr.get("html_url") or (f"{base_url}/{owner}/{repo}/pulls/{pr.get('number')}" if base_url else "")),
+            })
+    elif err_prs:
+        errors.append(err_prs)
+
+    issues_data, base_iss, err_iss = _forgejo_request(
+        f"/repos/{owner}/{repo}/issues?state=open&type=issues&limit=15", host_hint=host, timeout=3.5
+    )
+    if base_iss:
+        base_url = base_iss
+    if isinstance(issues_data, list):
+        for iss in issues_data[:15]:
+            labels = [str(lb.get("name", "")) for lb in (iss.get("labels") or []) if isinstance(lb, dict) and lb.get("name")]
+            issues_out.append({
+                "number": iss.get("number"),
+                "title": str(iss.get("title") or ""),
+                "user": str((iss.get("user") or {}).get("login") or ""),
+                "labels": labels[:4],
+                "url": str(iss.get("html_url") or (f"{base_url}/{owner}/{repo}/issues/{iss.get('number')}" if base_url else "")),
+            })
+    elif err_iss:
+        errors.append(err_iss)
+
+    dedup_errors: List[str] = []
+    for e in errors:
+        if e and e not in dedup_errors:
+            dedup_errors.append(e)
+
+    return {
+        "ok": len(dedup_errors) == 0,
+        "owner": owner,
+        "repo": repo,
+        "webUrl": f"{base_url}/{owner}/{repo}" if base_url else "",
+        "runs": runs_out,
+        "pulls": pulls_out,
+        "issues": issues_out,
+        "error": "; ".join(dedup_errors) if dedup_errors else "",
+    }
+
+
+def perform_forgejo_action(
+    op: str,
+    owner: str = "",
+    repo: str = "",
+    index: int = 0,
+    host: str = "",
+    merge_style: str = "merge",
+) -> Dict[str, Any]:
+    global _FORGEJO_NOTIF_CACHE
+    if op == "retry_connection":
+        _FORGEJO_CIRCUIT["retryAt"] = 0.0
+        _, active_base, err = _forgejo_request("/version", timeout=2.0, force=True)
+        if err:
+            return {"ok": False, "statusMsg": err}
+        _FORGEJO_NOTIF_CACHE = (0.0, 0, [])
+        return {"ok": True, "statusMsg": f"Connected to Forgejo ({active_base})"}
+
+    if op == "merge_pr":
+        if not owner or not repo or not index:
+            return {"ok": False, "statusMsg": "owner, repo, and PR number are required"}
+        _, _, err = _forgejo_request(
+            f"/repos/{owner}/{repo}/pulls/{index}/merge",
+            method="POST",
+            body={"Do": merge_style},
+            host_hint=host,
+            timeout=4.0,
+            force=True,
+        )
+        if err:
+            return {"ok": False, "statusMsg": f"Merge failed: {err}"}
+        _FORGEJO_COUNTS_CACHE.pop(f"{owner}/{repo}", None)
+        return {"ok": True, "statusMsg": f"Merged PR #{index} in {owner}/{repo}"}
+
+    if op == "mark_notifications_read":
+        _, _, err = _forgejo_request("/notifications", method="PUT", body={}, host_hint=host, timeout=3.0, force=True)
+        if err:
+            return {"ok": False, "statusMsg": f"Failed to mark read: {err}"}
+        _FORGEJO_NOTIF_CACHE = (0.0, 0, [])
+        return {"ok": True, "statusMsg": "Marked Forgejo notifications as read"}
+
+    return {"ok": False, "statusMsg": f"Unknown Forgejo action: {op}"}
 
 
 _GH_TOKEN_LOADED = False
 _GH_TOKEN = ""
 _GH_ACTIONS_CACHE: Dict[str, Tuple[float, bool]] = {}
+
+GITHUB_STATUS_URL = "https://www.githubstatus.com/api/v2/summary.json"
+GITHUB_STATUS_POLL_SECONDS = 600.0  # 10 minutes
+GITHUB_RELEVANT_COMPONENTS = {
+    "api requests": "API Requests",
+    "actions": "Actions",
+    "git operations": "Git Operations",
+}
+_GH_STATUS_LOCK = threading.Lock()
+_GH_STATUS_STATE: Dict[str, Any] = {
+    "checkedAt": 0.0,
+    "ok": True,
+    "indicator": "none",
+    "affectedServices": [],
+    "incidents": [],
+    "error": "",
+    "statusUrl": "https://www.githubstatus.com",
+}
+
+
+def _format_gh_component_status(raw_status: str) -> str:
+    return raw_status.strip().replace("_", " ") or "unknown"
+
+
+def _poll_github_status_once() -> Dict[str, Any]:
+    """Fetch GitHub Status summary and check components that affect S.H.I.E.L.D."""
+    now = time.time()
+    req = urllib.request.Request(
+        GITHUB_STATUS_URL,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "shield-antigravity-plugin",
+        },
+    )
+    raw, exc = _urlopen_with_hard_timeout(req, timeout=2.5, ssl_ctx=None)
+    if exc is not None or not raw:
+        logger.debug("GitHub status check failed: %s", exc or "empty response")
+        with _GH_STATUS_LOCK:
+            _GH_STATUS_STATE["checkedAt"] = now
+            return dict(_GH_STATUS_STATE)
+
+    try:
+        data = json.loads(raw)
+    except Exception as parse_exc:
+        logger.debug("GitHub status JSON parse failed: %s", parse_exc)
+        with _GH_STATUS_LOCK:
+            _GH_STATUS_STATE["checkedAt"] = now
+            return dict(_GH_STATUS_STATE)
+
+    status_url = str((data.get("page") or {}).get("url") or "https://www.githubstatus.com")
+    indicator = str((data.get("status") or {}).get("indicator") or "none").lower()
+
+    affected: List[Dict[str, str]] = []
+    for comp in data.get("components") or []:
+        if not isinstance(comp, dict):
+            continue
+        name = str(comp.get("name") or "").strip()
+        st = str(comp.get("status") or "operational").strip().lower()
+        if name.lower() in GITHUB_RELEVANT_COMPONENTS and st != "operational":
+            affected.append({
+                "name": GITHUB_RELEVANT_COMPONENTS[name.lower()],
+                "status": st,
+            })
+
+    relevant_incidents: List[Dict[str, str]] = []
+    for inc in data.get("incidents") or []:
+        if not isinstance(inc, dict):
+            continue
+        inc_comps = [
+            str(c.get("name") or "").strip().lower()
+            for c in (inc.get("components") or [])
+            if isinstance(c, dict)
+        ]
+        if any(c in GITHUB_RELEVANT_COMPONENTS for c in inc_comps) or affected:
+            relevant_incidents.append({
+                "name": str(inc.get("name") or "").strip(),
+                "impact": str(inc.get("impact") or "").strip(),
+                "status": str(inc.get("status") or "").strip(),
+                "url": str(inc.get("shortlink") or status_url),
+            })
+
+    err_msg = ""
+    if affected:
+        svc_summary = ", ".join(
+            f"{c['name']} ({_format_gh_component_status(c['status'])})" for c in affected
+        )
+        inc_part = ""
+        if relevant_incidents and relevant_incidents[0].get("name"):
+            inc_part = f" | Incident: {relevant_incidents[0]['name']}"
+        err_msg = f"GitHub outage may affect S.H.I.E.L.D. — affected service(s): {svc_summary}{inc_part} ({status_url})"
+
+    with _GH_STATUS_LOCK:
+        prev_err = _GH_STATUS_STATE.get("error", "")
+        _GH_STATUS_STATE.update({
+            "checkedAt": now,
+            "ok": len(affected) == 0,
+            "indicator": indicator,
+            "affectedServices": affected,
+            "incidents": relevant_incidents[:5],
+            "error": err_msg,
+            "statusUrl": status_url,
+        })
+        snapshot = dict(_GH_STATUS_STATE)
+
+    if err_msg and err_msg != prev_err:
+        logger.error(err_msg)
+    elif not err_msg and prev_err:
+        logger.info("GitHub Status recovered: Git Operations, API Requests, and Actions are operational")
+
+    return snapshot
+
+
+def _get_github_status() -> Dict[str, Any]:
+    """Return cached GitHub Status; trigger an async refresh if older than 10 minutes."""
+    now = time.time()
+    with _GH_STATUS_LOCK:
+        snapshot = dict(_GH_STATUS_STATE)
+        stale = (now - float(snapshot.get("checkedAt", 0.0))) >= GITHUB_STATUS_POLL_SECONDS
+        if stale:
+            # Bump checkedAt optimistically so concurrent polls don't spawn duplicate threads
+            _GH_STATUS_STATE["checkedAt"] = now
+    if stale:
+        threading.Thread(target=_poll_github_status_once, daemon=True).start()
+    return snapshot
+
+
+def _start_github_status_poller() -> None:
+    """Background daemon that polls GitHub Status every 10 minutes."""
+    def _loop() -> None:
+        while True:
+            try:
+                _poll_github_status_once()
+            except Exception as exc:
+                logger.debug("GitHub status poller error: %s", exc)
+            time.sleep(GITHUB_STATUS_POLL_SECONDS)
+
+    threading.Thread(target=_loop, name="github-status-poller", daemon=True).start()
 
 
 def _get_gh_token() -> str:
@@ -205,12 +1023,15 @@ def _check_github_actions_running(github_url: str) -> bool:
         tok = _get_gh_token()
         if tok:
             req.add_header("Authorization", f"Bearer {tok}")
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        raw, exc = _urlopen_with_hard_timeout(req, timeout=2.0, ssl_ctx=None)
+        if exc is None and raw:
+            data = json.loads(raw)
             for run in data.get("workflow_runs") or []:
                 if run.get("status") in ("in_progress", "queued", "waiting", "pending"):
                     running = True
                     break
+        elif exc is not None:
+            logger.debug("GitHub Actions check failed for %s: %s", repo, exc)
     except Exception as exc:
         logger.debug("GitHub Actions check failed for %s: %s", repo, exc)
 
@@ -251,7 +1072,98 @@ def _read_tail_lines(path: Path, max_bytes: int = 131072) -> Tuple[Optional[str]
     return first_line, tail_lines
 
 
-def _inspect_conversation(conv_dir: Path, now: float) -> Optional[Dict[str, Any]]:
+def _parse_workspace_uris(raw: str) -> str:
+    """Extract the first local filesystem path from conversation_summaries.workspace_uris."""
+    if not raw:
+        return ""
+    uris: List[str] = []
+    s = raw.strip()
+    if s.startswith("["):
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                uris = [str(u) for u in parsed if isinstance(u, str) and u.strip()]
+        except Exception:
+            pass
+    elif s:
+        uris = [s]
+
+    for uri in uris:
+        u = uri.strip()
+        if u.startswith("file://"):
+            p = urllib.parse.unquote(urllib.parse.urlparse(u).path)
+            if p:
+                return p
+        elif u.startswith("/"):
+            return u
+    return ""
+
+
+def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Load conversation titles and workspace paths from Antigravity's local summaries DB and annotations."""
+    names: Dict[str, str] = {}
+    workspaces: Dict[str, str] = {}
+    db_path = APP_DATA_DIR / "conversation_summaries.db"
+    if db_path.is_file():
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+            cur = conn.execute(
+                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+            )
+            for cid, title, ws_uris in cur.fetchall():
+                if not cid:
+                    continue
+                cid_str = str(cid)
+                if title:
+                    names[cid_str] = str(title).strip()
+                if ws_uris:
+                    ws_path = _parse_workspace_uris(str(ws_uris))
+                    if ws_path:
+                        workspaces[cid_str] = ws_path
+        except Exception as exc:
+            logger.debug("Could not read conversation_summaries.db: %s", exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    ann_dir = APP_DATA_DIR / "annotations"
+    if ann_dir.is_dir():
+        try:
+            for pb in ann_dir.glob("*.pbtxt"):
+                try:
+                    text = pb.read_text(encoding="utf-8", errors="replace")
+                    m = re.search(r'\btitle:\s*"((?:\\.|[^"\\])*)"', text)
+                    if m:
+                        raw_title = m.group(1)
+                        try:
+                            parsed = json.loads(f'"{raw_title}"')
+                        except Exception:
+                            parsed = raw_title
+                        parsed = parsed.strip()
+                        if parsed:
+                            names[pb.stem] = parsed
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("Could not read annotations dir: %s", exc)
+    return names, workspaces
+
+
+def _load_conversation_names() -> Dict[str, str]:
+    names, _ = _load_conversation_metadata()
+    return names
+
+
+def _inspect_conversation(
+    conv_dir: Path,
+    now: float,
+    conv_names: Optional[Dict[str, str]] = None,
+    conv_workspaces: Optional[Dict[str, str]] = None,
+) -> Optional[Dict[str, Any]]:
     transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
     if not transcript.is_file():
         return None
@@ -377,6 +1289,14 @@ def _inspect_conversation(conv_dir: Path, now: float) -> Optional[Dict[str, Any]
                                 p_obj = Path(raw_p)
                                 project_path = str(p_obj if p_obj.is_dir() else p_obj.parent)
 
+    ws_path = (conv_workspaces or {}).get(conv_id, "")
+    if ws_path:
+        ws_proj = _extract_project_from_path(ws_path)
+        if not project_path:
+            project_path = ws_path
+        if not project_name:
+            project_name = ws_proj or Path(ws_path).name
+
     age_seconds = max(0.0, now - mtime)
 
     # Determine agent state accurately
@@ -419,18 +1339,61 @@ def _inspect_conversation(conv_dir: Path, now: float) -> Optional[Dict[str, Any]
     except Exception:
         pass
 
-    github_url = _find_github_url(project_path, project_name)
-    actions_url = f"{github_url}/actions" if github_url else ""
-    actions_running = _check_github_actions_running(github_url) if github_url else False
+    forge_raw = _find_forge_info(project_path, project_name)
+    forge: Optional[Dict[str, Any]] = None
+    github_url = ""
+    actions_url = ""
+    actions_running = False
+
+    if forge_raw:
+        provider = forge_raw["provider"]
+        if provider == "github":
+            github_url = forge_raw["webUrl"]
+            actions_url = forge_raw["actionsUrl"]
+            actions_running = _check_github_actions_running(github_url)
+            forge = {
+                **forge_raw,
+                "actionsStatus": "running" if actions_running else "idle",
+                "actionsRunning": actions_running,
+                "openPrs": 0,
+                "openIssues": 0,
+            }
+        elif provider == "forgejo":
+            owner = forge_raw["owner"]
+            repo = forge_raw["repo"]
+            host = forge_raw["host"]
+            actions_status, actions_running = _check_forgejo_actions(owner, repo, host)
+            open_prs, open_issues = _check_forgejo_counts(owner, repo, host)
+            # Refresh webUrl if _forgejo_request discovered the live active base
+            active_base = _FORGEJO_BASE_CACHE[1]
+            web_url = f"{active_base}/{owner}/{repo}" if active_base else forge_raw["webUrl"]
+            actions_url = f"{web_url}/actions"
+            forge = {
+                **forge_raw,
+                "webUrl": web_url,
+                "actionsUrl": actions_url,
+                "pullsUrl": f"{web_url}/pulls",
+                "issuesUrl": f"{web_url}/issues",
+                "actionsStatus": actions_status,
+                "actionsRunning": actions_running,
+                "openPrs": open_prs,
+                "openIssues": open_issues,
+            }
+
+    conv_name = (conv_names or {}).get(conv_id, "").strip()
+    if not conv_name:
+        conv_name = (initial_prompt[:72] + ("…" if len(initial_prompt) > 72 else "")) if initial_prompt else f"Conversation {conv_id[:8].upper()}"
 
     return {
         "id": conv_id,
         "shortId": conv_id[:8].upper(),
+        "name": conv_name,
         "project": project_name or "Global / Unassigned",
         "projectPath": project_path,
         "githubUrl": github_url,
         "actionsUrl": actions_url,
         "actionsRunning": actions_running,
+        "forge": forge,
         "state": state,
         "task": current_task,
         "prompt": initial_prompt or "Untitled operation",
@@ -483,10 +1446,11 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
             logger.exception(msg)
             errors.append(msg)
 
+        conv_names, conv_workspaces = _load_conversation_metadata()
         candidates.sort(key=lambda x: x[0], reverse=True)
         for _, conv_dir in candidates[: max(limit, 50)]:
             try:
-                info = _inspect_conversation(conv_dir, now)
+                info = _inspect_conversation(conv_dir, now, conv_names, conv_workspaces)
                 if info:
                     agents.append(info)
             except Exception as exc:
@@ -509,12 +1473,18 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
     else:
         filtered = agents
 
+    gh_status = _get_github_status()
+    if gh_status.get("error"):
+        errors.append(str(gh_status["error"]))
+
     return {
         "timestamp": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
         "brainDir": str(BRAIN_DIR),
         "logPath": str(LOG_PATH),
         "errors": errors,
         "summary": summary,
+        "forgejo": _get_forgejo_notifications(),
+        "githubStatus": gh_status,
         "agents": filtered[:limit],
     }
 
@@ -554,6 +1524,24 @@ def get_conversation_feed(conv_id: str, limit: int = 20) -> Dict[str, Any]:
     return {"id": conv_id, "events": events}
 
 
+def _copy_to_clipboard(text: str) -> bool:
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["pbcopy"]):
+        try:
+            res = subprocess.run(cmd, input=text.encode("utf-8"), check=False, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res.returncode == 0:
+                return True
+        except FileNotFoundError:
+            continue
+        except Exception:
+            continue
+    return False
+
+
+def _open_with_os(target: str) -> None:
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def open_target(
     conv_id: str,
     project_path: str = "",
@@ -564,19 +1552,19 @@ def open_target(
     copied = False
     opened_folder = False
     status_msg = ""
-    try:
-        subprocess.run(["pbcopy"], input=f"conversation://{conv_id}".encode("utf-8"), check=False, timeout=2)
-        copied = True
-    except Exception as exc:
-        logger.warning("pbcopy failed: %s", exc)
 
     if action == "open_conversation":
-        status_msg = f"Copied conversation://{conv_id} to clipboard"
+        copied = _copy_to_clipboard(f"conversation://{conv_id}")
+        status_msg = (
+            f"Copied conversation://{conv_id} to clipboard"
+            if copied
+            else f"conversation://{conv_id}"
+        )
     elif action == "open_artifact":
         target = Path(artifact_path) if artifact_path else (BRAIN_DIR / conv_id)
         if target.exists():
             try:
-                subprocess.Popen(["open", str(target)])
+                _open_with_os(str(target))
                 status_msg = f"Opened {target.name}"
             except Exception as exc:
                 logger.warning("open artifact failed: %s", exc)
@@ -585,9 +1573,9 @@ def open_target(
             status_msg = f"Artifact not found: {target}"
     elif open_folder and project_path and Path(project_path).exists():
         try:
-            subprocess.Popen(["open", project_path])
+            _open_with_os(project_path)
             opened_folder = True
-            status_msg = "Opened project folder in Finder"
+            status_msg = "Opened project folder"
         except Exception as exc:
             logger.warning("open folder failed: %s", exc)
 
@@ -710,6 +1698,43 @@ TOOLS = [
             "ui": {"visibility": ["app"]},
         },
     },
+    {
+        "name": "forgejo_repo_details",
+        "title": "Forgejo repository details",
+        "description": "App-only tool to fetch recent Actions runs, open PRs, and open issues for a Forgejo repository.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "owner": {"type": "string"},
+                "repo": {"type": "string"},
+                "host": {"type": "string"},
+            },
+            "required": ["owner", "repo"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
+    {
+        "name": "forgejo_action",
+        "title": "Perform Forgejo action",
+        "description": "App-only tool to merge a Forgejo pull request or mark notifications read.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["merge_pr", "mark_notifications_read", "retry_connection"]},
+                "owner": {"type": "string"},
+                "repo": {"type": "string"},
+                "index": {"type": "integer"},
+                "host": {"type": "string"},
+                "mergeStyle": {"type": "string"},
+            },
+            "required": ["op"],
+        },
+        "_meta": {
+            "ui": {"visibility": ["app"]},
+        },
+    },
 ]
 
 RESOURCES = [
@@ -813,6 +1838,37 @@ def handle_request(req: Dict[str, Any]) -> None:
                 },
             })
             return
+        if name == "forgejo_repo_details":
+            owner = str(args.get("owner", ""))
+            repo = str(args.get("repo", ""))
+            host = str(args.get("host", ""))
+            res = get_forgejo_repo_details(owner, repo, host)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": f"Forgejo details for {owner}/{repo}"}],
+                    "structuredContent": res,
+                },
+            })
+            return
+        if name == "forgejo_action":
+            op = str(args.get("op", ""))
+            owner = str(args.get("owner", ""))
+            repo = str(args.get("repo", ""))
+            index = int(args.get("index", 0) or 0)
+            host = str(args.get("host", ""))
+            merge_style = str(args.get("mergeStyle", "merge") or "merge")
+            res = perform_forgejo_action(op, owner, repo, index, host, merge_style)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": res.get("statusMsg", "")}],
+                    "structuredContent": res,
+                },
+            })
+            return
         _send({
             "jsonrpc": "2.0",
             "id": req_id,
@@ -857,6 +1913,7 @@ def handle_request(req: Dict[str, Any]) -> None:
 
 
 def main() -> None:
+    _start_github_status_poller()
     for line in sys.stdin:
         line = line.strip()
         if not line:

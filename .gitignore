@@ -3,3 +3,9 @@ shield.log
 __pycache__/
 *.pyc
 .DS_Store
+
+# Environment files
+.env
+.env.*
+*.env
+!.env.example

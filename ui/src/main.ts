@@ -6,6 +6,11 @@ import {
 
 declare const __GAUNTLET_ICON__: string;
 declare const __WRENCH_ICON__: string;
+declare const __FORGEJO_LOGO__: string;
+declare const __FORGEJO_ACTIONS_ICON__: string;
+declare const __PR_ICON__: string;
+declare const __ISSUE_ICON__: string;
+declare const __BELL_ICON__: string;
 
 interface StepItem {
   title: string;
@@ -18,14 +23,51 @@ interface ArtifactItem {
   size: number;
 }
 
+interface ForgeInfo {
+  provider: 'forgejo' | 'github';
+  host: string;
+  owner: string;
+  repo: string;
+  webUrl: string;
+  actionsUrl?: string;
+  pullsUrl?: string;
+  issuesUrl?: string;
+  actionsStatus?: 'running' | 'success' | 'failure' | 'idle';
+  actionsRunning?: boolean;
+  openPrs?: number;
+  openIssues?: number;
+}
+
+interface ForgejoNotification {
+  id: number | string;
+  title: string;
+  type: string;
+  url: string;
+  repo: string;
+  updatedAt: string;
+}
+
+interface ForgejoRepoDetails {
+  ok: boolean;
+  owner: string;
+  repo: string;
+  webUrl?: string;
+  runs: Array<{ id: number; runNumber: number; name: string; status: string; branch: string; url: string; updatedAt: string }>;
+  pulls: Array<{ number: number; title: string; user: string; head: string; base: string; mergeable: boolean; url: string }>;
+  issues: Array<{ number: number; title: string; user: string; labels: string[]; url: string }>;
+  error?: string;
+}
+
 interface AgentInfo {
   id: string;
   shortId: string;
+  name?: string;
   project: string;
   projectPath?: string;
   githubUrl?: string;
   actionsUrl?: string;
   actionsRunning?: boolean;
+  forge?: ForgeInfo | null;
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   task: string;
   prompt: string;
@@ -53,6 +95,15 @@ interface TelemetryPayload {
     idle: number;
     error: number;
   };
+  forgejo?: {
+    configured: boolean;
+    offline?: boolean;
+    error?: string;
+    retryInSeconds?: number;
+    webUrl: string;
+    unreadNotifications: number;
+    notifications: ForgejoNotification[];
+  };
   agents: AgentInfo[];
 }
 
@@ -72,12 +123,45 @@ let autoRefresh = true;
 let isRefreshing = false;
 let pollTimer: number | null = null;
 let followingAgentId: string | null = null;
-let drawerTab: 'feed' | 'artifacts' = 'feed';
+let drawerTab: 'feed' | 'artifacts' | 'forgejo' = 'feed';
 let followEvents: FeedEvent[] = [];
 let followToast = '';
 let replyDraft = '';
 let isSending = false;
 let clientErrors: string[] = [];
+let showNotifications = false;
+let forgejoDetails: ForgejoRepoDetails | null = null;
+let forgejoDetailsKey = '';
+let forgejoDetailsLoading = false;
+let forgejoActionBusy = false;
+let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
+let lastDetectedMobile = false;
+
+try {
+  const savedMode = window.localStorage.getItem('shield_view_mode');
+  if (savedMode === 'mobile' || savedMode === 'desktop' || savedMode === 'auto') {
+    viewModeOverride = savedMode;
+  }
+} catch {
+  // Ignore storage restrictions in sandboxed iframes
+}
+
+function detectMobile(): boolean {
+  const narrow = window.innerWidth <= 768;
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return narrow || coarse || uaMobile;
+}
+
+function isMobileMode(): boolean {
+  if (viewModeOverride === 'mobile') return true;
+  if (viewModeOverride === 'desktop') return false;
+  return detectMobile();
+}
+
+function getConversationName(agent: AgentInfo): string {
+  return (agent.name || '').trim() || agent.prompt || `Conversation ${agent.shortId}`;
+}
 
 function logClientError(context: string, err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
@@ -169,22 +253,84 @@ function renderSteps(steps: StepItem[]): string {
   `;
 }
 
+function renderMobileCard(agent: AgentInfo): string {
+  const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
+  const convName = getConversationName(agent);
+  const showStatusLine =
+    (agent.state === 'ACTIVE' || agent.state === 'ERROR') &&
+    agent.task &&
+    agent.task !== convName;
+
+  const fj = agent.forge?.provider === 'forgejo' ? agent.forge : null;
+  let fjBadges = '';
+  if (fj) {
+    const ciSt = fj.actionsStatus || 'idle';
+    const ciSymbol = ciSt === 'running' ? '⟳' : ciSt === 'success' ? '✓' : ciSt === 'failure' ? '✕' : '';
+    const ciPill = ciSymbol ? `<span class="m-forge-pill st-${esc(ciSt)}">CI ${ciSymbol}</span>` : '';
+    const prPill = (fj.openPrs || 0) > 0 ? `<span class="m-forge-pill">PR ${fj.openPrs}</span>` : '';
+    fjBadges = ciPill || prPill ? `<span class="m-forge-badges">${ciPill}${prPill}</span>` : '';
+  }
+
+  return `
+    <article class="m-card state-${esc(agent.state)}" data-mobile-agent-id="${esc(agent.id)}" role="button" tabindex="0">
+      <div class="m-card-top">
+        <div class="state-badge m-state ${esc(agent.state)}">
+          <span class="dot ${pulseClass}"></span>
+          <span>${esc(agent.state)}</span>
+        </div>
+        <span class="m-age">${formatAge(agent.ageSeconds)}</span>
+      </div>
+      <div class="m-conv-name">${esc(convName)}</div>
+      <div class="m-card-meta">
+        <span class="m-project">◈ ${esc(agent.project)}</span>
+        ${fjBadges}
+        <span class="m-chevron" aria-hidden="true">›</span>
+      </div>
+      ${showStatusLine ? `<div class="m-status-line">${esc(agent.task)}</div>` : ''}
+    </article>
+  `;
+}
+
 function renderCard(agent: AgentInfo): string {
   const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
+  const convName = getConversationName(agent);
   const subagentChips = agent.subagents.map((s) => `<span class="chip">SUB: ${esc(s)}</span>`).join('');
   const toolChip = agent.lastTool ? `<span class="chip">TOOL: ${esc(agent.lastTool)}</span>` : '';
 
-  const ghBtn = agent.githubUrl
-    ? `<button class="actions-btn" data-open-url="${esc(agent.githubUrl)}" title="Open GitHub Repository: ${esc(agent.githubUrl)}">
-         <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-       </button>`
-    : '';
+  const forge = agent.forge;
+  const isForgejo = forge?.provider === 'forgejo';
 
-  const actionsBtn = agent.actionsUrl
-    ? `<button class="actions-btn" data-open-url="${esc(agent.actionsUrl)}" title="GitHub Actions (${agent.actionsRunning ? 'Workflow Running' : 'Idle'})">
+  let repoBtn = '';
+  if (isForgejo && forge?.webUrl) {
+    repoBtn = `<button class="actions-btn forgejo-btn" data-open-url="${esc(forge.webUrl)}" title="Open Forgejo Repo: ${esc(forge.owner)}/${esc(forge.repo)}">
+         ${__FORGEJO_LOGO__ || '🦊'}
+       </button>`;
+  } else if (agent.githubUrl) {
+    repoBtn = `<button class="actions-btn" data-open-url="${esc(agent.githubUrl)}" title="Open GitHub Repository: ${esc(agent.githubUrl)}">
+         <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+       </button>`;
+  }
+
+  let actionsBtn = '';
+  if (isForgejo && forge) {
+    const ciSt = forge.actionsStatus || 'idle';
+    const label = ciSt === 'running' ? 'Running' : ciSt === 'success' ? 'Passing' : ciSt === 'failure' ? 'Failed' : 'Idle';
+    actionsBtn = `<button class="actions-btn forgejo-btn" data-open-forgejo="${esc(agent.id)}" title="Forgejo CI/PRs/Issues (Actions: ${label})">
+         ${__FORGEJO_ACTIONS_ICON__ || '▶'}
+         <span class="actions-dot ${esc(ciSt)}"></span>
+       </button>`;
+  } else if (agent.actionsUrl) {
+    actionsBtn = `<button class="actions-btn" data-open-url="${esc(agent.actionsUrl)}" title="GitHub Actions (${agent.actionsRunning ? 'Workflow Running' : 'Idle'})">
          ${__WRENCH_ICON__ ? `<img class="artifact-icon" src="${__WRENCH_ICON__}" alt="Actions" />` : '🔧'}
          <span class="actions-dot ${agent.actionsRunning ? 'running' : 'idle'}"></span>
-       </button>`
+       </button>`;
+  }
+
+  const prPillBtn = isForgejo && (forge?.openPrs || 0) > 0
+    ? `<button class="forge-count-btn" data-open-forgejo="${esc(agent.id)}" title="${forge!.openPrs} open pull request(s)">${__PR_ICON__ || 'PR'}<span>${forge!.openPrs}</span></button>`
+    : '';
+  const issuePillBtn = isForgejo && (forge?.openIssues || 0) > 0
+    ? `<button class="forge-count-btn" data-open-forgejo="${esc(agent.id)}" title="${forge!.openIssues} open issue(s)">${__ISSUE_ICON__ || '●'}<span>${forge!.openIssues}</span></button>`
     : '';
 
   return `
@@ -202,10 +348,12 @@ function renderCard(agent: AgentInfo): string {
         </div>
       </div>
 
+      <div class="conv-name" title="${esc(convName)}">${esc(convName)}</div>
+
       <div class="task-box">
         <div class="task-label">Current Task</div>
         <div class="task-text" title="${esc(agent.task)}">${esc(agent.task)}</div>
-        ${agent.prompt && agent.prompt !== agent.task ? `<div class="prompt-text" title="${esc(agent.prompt)}">${esc(agent.prompt)}</div>` : ''}
+        ${agent.prompt && agent.prompt !== agent.task && agent.prompt !== convName ? `<div class="prompt-text" title="${esc(agent.prompt)}">${esc(agent.prompt)}</div>` : ''}
       </div>
 
       ${renderSteps(agent.steps)}
@@ -234,8 +382,10 @@ function renderCard(agent: AgentInfo): string {
             ${__GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="Artifacts" />` : '✦'}
             <span>${agent.artifactCount || 0}</span>
           </button>
-          ${ghBtn}
+          ${repoBtn}
           ${actionsBtn}
+          ${prPillBtn}
+          ${issuePillBtn}
           <button class="btn" style="padding:4px 8px;font-size:11px" data-goto-conv="${esc(agent.id)}" title="Open Live Follow">↗</button>
         </div>
       </div>
@@ -246,6 +396,9 @@ function renderCard(agent: AgentInfo): string {
 function render(): void {
   const root = document.getElementById('root');
   if (!root) return;
+
+  const mobile = isMobileMode();
+  document.body.classList.toggle('mobile-mode', mobile);
 
   if (!currentData) {
     root.innerHTML = `<div class="shell"><div class="empty">Initializing S.H.I.E.L.D. telemetry link…</div></div>`;
@@ -258,6 +411,7 @@ function render(): void {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
     if (!q) return true;
     return (
+      getConversationName(a).toLowerCase().includes(q) ||
       a.project.toLowerCase().includes(q) ||
       a.task.toLowerCase().includes(q) ||
       a.prompt.toLowerCase().includes(q) ||
@@ -271,7 +425,7 @@ function render(): void {
   const errorPanelHtml = allErrors.length > 0 ? `
     <section class="error-panel">
       <div class="error-panel-head">
-        <span>⚠ DIAGNOSTIC LOG (${allErrors.length}) ${currentData.logPath ? `· ${esc(currentData.logPath)}` : ''}</span>
+        <span>⚠ DIAGNOSTIC LOG (${allErrors.length}) ${!mobile && currentData.logPath ? `· ${esc(currentData.logPath)}` : ''}</span>
         <button class="btn" id="clearErrorsBtn">Clear</button>
       </div>
       <div class="error-list">
@@ -280,82 +434,214 @@ function render(): void {
     </section>
   ` : '';
 
-  root.innerHTML = `
-    <div class="shell">
-      <header class="topbar">
-        <div class="brand">
-          <svg class="emblem" viewBox="0 0 64 64" fill="none">
-            <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
-            <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
-            <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
-            <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
-          </svg>
-          <div>
-            <div class="brand-title">
+  const fjGlobal = currentData.forgejo;
+  const fjOffline = Boolean(fjGlobal?.configured && fjGlobal?.offline);
+  const unreadNotifs = fjGlobal?.unreadNotifications || 0;
+  const retryIn = fjGlobal?.retryInSeconds || 0;
+  const notifTitle = fjOffline
+    ? `${fjGlobal?.error || 'Unable to reach Forgejo host'} (retrying in ${retryIn}s)`
+    : `Forgejo Notifications (${unreadNotifs} unread)`;
+  const notifBtnHtml = fjGlobal?.configured
+    ? `<button class="btn notif-btn ${showNotifications ? 'active' : ''} ${unreadNotifs > 0 ? 'forgejo-btn' : ''} ${fjOffline ? 'fj-offline-btn' : ''}" id="toggleNotifBtn" title="${esc(notifTitle)}">
+         ${__BELL_ICON__ || '🔔'}
+         ${fjOffline ? `<span class="notif-offline-dot" title="Forgejo offline"></span>` : (unreadNotifs > 0 ? `<span class="notif-badge">${unreadNotifs}</span>` : '')}
+       </button>`
+    : '';
+  const forgejoOfflineBannerHtml = fjOffline
+    ? `<section class="fj-offline-banner" role="status">
+         <div class="fj-offline-main">
+           <span class="fj-offline-tag">${__FORGEJO_LOGO__ || ''} FORGEJO OFFLINE</span>
+           <span class="fj-offline-msg">${esc(fjGlobal?.error || 'Unable to reach Forgejo host')} · polling paused${retryIn > 0 ? `, retrying in ${retryIn}s` : ''}</span>
+         </div>
+         <button class="btn forgejo-btn" id="retryForgejoBtn" ${forgejoActionBusy ? 'disabled' : ''}>${forgejoActionBusy ? 'Checking…' : '↻ Retry'}</button>
+       </section>`
+    : '';
+  const notifPanelHtml = showNotifications && fjGlobal?.configured
+    ? `<section class="notif-panel">
+         <div class="notif-head">
+           <span style="display:inline-flex;align-items:center;gap:6px">${__FORGEJO_LOGO__ || ''} Forgejo Notifications ${fjOffline ? '(Offline)' : `(${unreadNotifs})`}</span>
+           <div style="display:flex;gap:6px">
+             ${fjOffline ? `<button class="btn forgejo-btn" id="retryForgejoPanelBtn" ${forgejoActionBusy ? 'disabled' : ''}>${forgejoActionBusy ? 'Checking…' : '↻ Retry'}</button>` : ''}
+             ${!fjOffline && unreadNotifs > 0 ? `<button class="btn" id="markNotifReadBtn" ${forgejoActionBusy ? 'disabled' : ''}>Mark All Read</button>` : ''}
+             ${fjGlobal.webUrl ? `<button class="btn forgejo-btn" data-open-url="${esc(fjGlobal.webUrl)}">Open Forgejo ↗</button>` : ''}
+             <button class="btn" id="closeNotifBtn">✕</button>
+           </div>
+         </div>
+         <div class="notif-list">
+           ${fjOffline
+             ? `<div class="empty" style="padding:14px">${esc(fjGlobal?.error || 'Unable to reach Forgejo host')}. Polling is paused and will retry automatically${retryIn > 0 ? ` in ${retryIn}s` : ''}.</div>`
+             : (fjGlobal.notifications || []).length > 0
+               ? fjGlobal.notifications.map((n) => `
+                   <div class="notif-item" data-open-url="${esc(n.url)}">
+                     <div class="fj-row-main">
+                       <div class="fj-row-title">${esc(n.title || '(No title)')}</div>
+                       <div class="fj-row-sub"><span>${esc(n.repo)}</span><span>${esc(n.type)}</span></div>
+                     </div>
+                     <span class="timestamp">↗</span>
+                   </div>
+                 `).join('')
+               : `<div class="empty" style="padding:14px">No unread Forgejo notifications.</div>`}
+         </div>
+       </section>`
+    : '';
+
+  if (mobile) {
+    const statePills: Array<{ key: typeof selectedFilter; label: string; count: number; dotClass?: string }> = [
+      { key: 'ALL', label: 'All', count: summary.total },
+      { key: 'ACTIVE', label: 'Active', count: summary.active, dotClass: 'c-active pulse' },
+      { key: 'STANDBY', label: 'Standby', count: summary.standby, dotClass: 'c-standby' },
+      { key: 'IDLE', label: 'Idle', count: summary.idle, dotClass: 'c-idle' },
+      { key: 'ERROR', label: 'Error', count: summary.error, dotClass: 'c-error' },
+    ];
+
+    root.innerHTML = `
+      <div class="shell m-shell">
+        <header class="m-topbar">
+          <div class="brand">
+            <svg class="emblem m-emblem" viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
+              <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
+              <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
+              <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
+            </svg>
+            <div class="brand-title m-title">
               <span>S.H.I.E.L.D.</span>
-              <span class="live-pill"><span class="dot pulse"></span>${autoRefresh ? 'LIVE' : 'PAUSED'}</span>
+              <span class="dot ${autoRefresh ? 'pulse c-active' : 'c-idle'}" title="${autoRefresh ? 'Live' : 'Paused'}"></span>
             </div>
-            <div class="brand-sub">Sometimes Humans Ignore Events, Logs &amp; Diagnostics</div>
           </div>
-        </div>
-        <div class="controls">
-          <span class="timestamp">SYNC ${esc(timeStr)}</span>
-          <button class="btn ${autoRefresh ? 'active' : ''}" id="toggleAuto">${autoRefresh ? 'Auto-Scan: ON' : 'Auto-Scan: OFF'}</button>
-          <button class="btn" id="refreshBtn">${isRefreshing ? 'Scanning…' : '↻ Refresh'}</button>
-        </div>
-      </header>
+          <div class="m-controls">
+            ${fjGlobal?.configured ? `<button class="btn m-icon-btn notif-btn ${unreadNotifs > 0 ? 'forgejo-btn' : ''} ${fjOffline ? 'fj-offline-btn' : ''}" id="toggleNotifBtn" aria-label="${esc(notifTitle)}" title="${esc(notifTitle)}">${__BELL_ICON__ || '🔔'}${fjOffline ? `<span class="notif-offline-dot"></span>` : (unreadNotifs > 0 ? `<span class="notif-badge">${unreadNotifs}</span>` : '')}</button>` : ''}
+            <button class="btn m-icon-btn" id="refreshBtn" aria-label="Refresh">${isRefreshing ? '…' : '↻'}</button>
+            <button class="btn m-icon-btn" id="toggleViewMode" title="Switch to Full Dashboard">🖥</button>
+          </div>
+        </header>
 
-      ${errorPanelHtml}
+        ${forgejoOfflineBannerHtml}
+        ${notifPanelHtml}
+        ${errorPanelHtml}
 
-      <section class="overview">
-        ${renderRadar(agents)}
-        <div class="stats-grid">
-          <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
-            <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
-            <div class="stat-value c-active">${summary.active}</div>
-            <div class="stat-sub">Currently executing</div>
-          </div>
-          <div class="stat-card ${selectedFilter === 'STANDBY' ? 'selected' : ''}" data-filter="STANDBY">
-            <div class="stat-label"><span>Standby</span><span class="dot c-standby"></span></div>
-            <div class="stat-value c-standby">${summary.standby}</div>
-            <div class="stat-sub">Active within 15m</div>
-          </div>
-          <div class="stat-card ${selectedFilter === 'IDLE' ? 'selected' : ''}" data-filter="IDLE">
-            <div class="stat-label"><span>Idle / Archive</span><span class="dot c-idle"></span></div>
-            <div class="stat-value c-idle">${summary.idle}</div>
-            <div class="stat-sub">Completed sessions</div>
-          </div>
-          <div class="stat-card ${selectedFilter === 'ERROR' ? 'selected' : ''}" data-filter="ERROR">
-            <div class="stat-label"><span>Alerts</span><span class="dot c-error"></span></div>
-            <div class="stat-value c-error">${summary.error}</div>
-            <div class="stat-sub">Needs attention</div>
-          </div>
-        </div>
-      </section>
-
-      <section class="toolbar">
-        <div class="tabs">
-          ${(['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'] as const).map((f) => `
-            <button class="btn ${selectedFilter === f ? 'active' : ''}" data-tab="${f}">
-              ${f === 'ALL' ? `All (${summary.total})` : f}
+        <section class="m-pills" aria-label="Filter by state">
+          ${statePills.map((p) => `
+            <button class="m-pill ${selectedFilter === p.key ? 'active' : ''}" data-tab="${p.key}">
+              ${p.dotClass ? `<span class="dot ${p.dotClass}"></span>` : ''}
+              <span>${p.label}</span>
+              <span class="m-pill-count">${p.count}</span>
             </button>
           `).join('')}
-        </div>
-        <input class="search" id="searchInput" type="search" placeholder="Filter by project, task, or ID…" value="${esc(searchQuery)}" />
-      </section>
+        </section>
 
-      <main class="grid">
-        ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
-      </main>
-    </div>
-    ${renderDrawer()}
-  `;
+        <input class="search m-search" id="searchInput" type="search" placeholder="Find conversation…" value="${esc(searchQuery)}" />
+
+        <main class="m-list">
+          ${filtered.length > 0 ? filtered.map(renderMobileCard).join('') : `<div class="empty m-empty">No conversations match.</div>`}
+        </main>
+      </div>
+      ${renderDrawer(true)}
+    `;
+  } else {
+    root.innerHTML = `
+      <div class="shell">
+        <header class="topbar">
+          <div class="brand">
+            <svg class="emblem" viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
+              <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
+              <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
+              <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
+            </svg>
+            <div>
+              <div class="brand-title">
+                <span>S.H.I.E.L.D.</span>
+                <span class="live-pill"><span class="dot pulse"></span>${autoRefresh ? 'LIVE' : 'PAUSED'}</span>
+              </div>
+              <div class="brand-sub">Sometimes Humans Ignore Events, Logs &amp; Diagnostics</div>
+            </div>
+          </div>
+          <div class="controls">
+            <span class="timestamp">SYNC ${esc(timeStr)}</span>
+            ${notifBtnHtml}
+            <button class="btn ${autoRefresh ? 'active' : ''}" id="toggleAuto">${autoRefresh ? 'Auto-Scan: ON' : 'Auto-Scan: OFF'}</button>
+            <button class="btn" id="toggleViewMode" title="Switch to Mobile Control Plane">📱 Mobile</button>
+            <button class="btn" id="refreshBtn">${isRefreshing ? 'Scanning…' : '↻ Refresh'}</button>
+          </div>
+        </header>
+
+        ${forgejoOfflineBannerHtml}
+        ${notifPanelHtml}
+        ${errorPanelHtml}
+
+        <section class="overview">
+          ${renderRadar(agents)}
+          <div class="stats-grid">
+            <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
+              <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
+              <div class="stat-value c-active">${summary.active}</div>
+              <div class="stat-sub">Currently executing</div>
+            </div>
+            <div class="stat-card ${selectedFilter === 'STANDBY' ? 'selected' : ''}" data-filter="STANDBY">
+              <div class="stat-label"><span>Standby</span><span class="dot c-standby"></span></div>
+              <div class="stat-value c-standby">${summary.standby}</div>
+              <div class="stat-sub">Active within 15m</div>
+            </div>
+            <div class="stat-card ${selectedFilter === 'IDLE' ? 'selected' : ''}" data-filter="IDLE">
+              <div class="stat-label"><span>Idle / Archive</span><span class="dot c-idle"></span></div>
+              <div class="stat-value c-idle">${summary.idle}</div>
+              <div class="stat-sub">Completed sessions</div>
+            </div>
+            <div class="stat-card ${selectedFilter === 'ERROR' ? 'selected' : ''}" data-filter="ERROR">
+              <div class="stat-label"><span>Alerts</span><span class="dot c-error"></span></div>
+              <div class="stat-value c-error">${summary.error}</div>
+              <div class="stat-sub">Needs attention</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="toolbar">
+          <div class="tabs">
+            ${(['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'] as const).map((f) => `
+              <button class="btn ${selectedFilter === f ? 'active' : ''}" data-tab="${f}">
+                ${f === 'ALL' ? `All (${summary.total})` : f}
+              </button>
+            `).join('')}
+          </div>
+          <input class="search" id="searchInput" type="search" placeholder="Filter by conversation, project, task, or ID…" value="${esc(searchQuery)}" />
+        </section>
+
+        <main class="grid">
+          ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
+        </main>
+      </div>
+      ${renderDrawer(false)}
+    `;
+  }
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
   document.getElementById('toggleAuto')?.addEventListener('click', () => {
     autoRefresh = !autoRefresh;
     setupPolling();
     render();
+  });
+
+  document.getElementById('toggleViewMode')?.addEventListener('click', () => {
+    const next = mobile ? 'desktop' : 'mobile';
+    viewModeOverride = next;
+    try {
+      window.localStorage.setItem('shield_view_mode', next);
+    } catch {
+      // ignore
+    }
+    setupPolling();
+    render();
+  });
+
+  document.querySelectorAll('[data-mobile-agent-id]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.getAttribute('data-mobile-agent-id');
+      if (id) {
+        drawerTab = 'feed';
+        void openFollow(id, false);
+      }
+    });
   });
 
   document.querySelectorAll('[data-agent-id]').forEach((el) => {
@@ -406,6 +692,68 @@ function render(): void {
   document.getElementById('drawerTabArtifacts')?.addEventListener('click', () => {
     drawerTab = 'artifacts';
     render();
+  });
+
+  document.getElementById('drawerTabForgejo')?.addEventListener('click', () => {
+    drawerTab = 'forgejo';
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    if (agent) void loadForgejoDetails(agent);
+    render();
+  });
+
+  document.querySelectorAll('[data-open-forgejo]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = el.getAttribute('data-open-forgejo');
+      if (id) {
+        drawerTab = 'forgejo';
+        void openFollow(id, false);
+        const agent = currentData?.agents.find((a) => a.id === id);
+        if (agent) void loadForgejoDetails(agent);
+      }
+    });
+  });
+
+  document.getElementById('toggleNotifBtn')?.addEventListener('click', () => {
+    showNotifications = !showNotifications;
+    render();
+  });
+
+  document.getElementById('closeNotifBtn')?.addEventListener('click', () => {
+    showNotifications = false;
+    render();
+  });
+
+  document.getElementById('markNotifReadBtn')?.addEventListener('click', () => {
+    void markForgejoNotificationsRead();
+  });
+
+  document.getElementById('retryForgejoBtn')?.addEventListener('click', () => {
+    void retryForgejoConnection();
+  });
+
+  document.getElementById('retryForgejoPanelBtn')?.addEventListener('click', () => {
+    void retryForgejoConnection();
+  });
+
+  document.querySelectorAll('[data-merge-pr]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const prNum = Number(el.getAttribute('data-merge-pr') || '0');
+      const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+      if (agent && prNum > 0) void mergeForgejoPr(agent, prNum);
+    });
+  });
+
+  document.querySelectorAll('[data-dispatch-issue]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const issueNum = el.getAttribute('data-dispatch-issue') || '';
+      const issueTitle = el.getAttribute('data-issue-title') || '';
+      if (followingAgentId && issueNum) {
+        void dispatchToAgent(followingAgentId, `Work on Forgejo issue #${issueNum}: ${issueTitle}`);
+      }
+    });
   });
 
   document.querySelectorAll('[data-open-url]').forEach((el) => {
@@ -494,13 +842,92 @@ function render(): void {
   });
 }
 
-function renderDrawer(): string {
+function renderForgejoDrawerTab(agent: AgentInfo): string {
+  const forge = agent.forge;
+  if (!forge || forge.provider !== 'forgejo') {
+    return `<div class="empty">This project is not linked to a Forgejo remote.</div>`;
+  }
+  const key = `${forge.owner}/${forge.repo}`;
+  if (forgejoDetailsLoading && (!forgejoDetails || forgejoDetailsKey !== key)) {
+    return `<div class="empty">Loading Forgejo CI, PRs &amp; Issues for ${esc(key)}…</div>`;
+  }
+  const details = forgejoDetailsKey === key ? forgejoDetails : null;
+  if (!details) {
+    return `<div class="empty">Loading Forgejo telemetry…</div>`;
+  }
+
+  const runsHtml = details.runs.length > 0
+    ? details.runs.slice(0, 6).map((r) => `
+        <div class="fj-row" data-open-url="${esc(r.url)}" style="cursor:pointer">
+          <div class="fj-row-main">
+            <div class="fj-row-title">#${esc(String(r.runNumber ?? r.id))} · ${esc(r.name)}</div>
+            <div class="fj-row-sub">${r.branch ? `<span>⎇ ${esc(r.branch)}</span>` : ''}</div>
+          </div>
+          <span class="fj-status ${esc(r.status)}">${esc(r.status)}</span>
+        </div>
+      `).join('')
+    : `<div class="empty" style="padding:10px">No Actions runs found.</div>`;
+
+  const pullsHtml = details.pulls.length > 0
+    ? details.pulls.map((pr) => `
+        <div class="fj-row">
+          <div class="fj-row-main" data-open-url="${esc(pr.url)}" style="cursor:pointer">
+            <div class="fj-row-title">#${pr.number} ${esc(pr.title)}</div>
+            <div class="fj-row-sub"><span>${esc(pr.head)} → ${esc(pr.base)}</span>${pr.user ? `<span>@${esc(pr.user)}</span>` : ''}</div>
+          </div>
+          <div class="fj-row-actions">
+            <button class="btn forgejo-btn" data-merge-pr="${pr.number}" ${forgejoActionBusy ? 'disabled' : ''} title="Merge Pull Request #${pr.number}">Merge</button>
+          </div>
+        </div>
+      `).join('')
+    : `<div class="empty" style="padding:10px">No open pull requests.</div>`;
+
+  const issuesHtml = details.issues.length > 0
+    ? details.issues.map((iss) => `
+        <div class="fj-row">
+          <div class="fj-row-main" data-open-url="${esc(iss.url)}" style="cursor:pointer">
+            <div class="fj-row-title">#${iss.number} ${esc(iss.title)}</div>
+            <div class="fj-row-sub">${iss.labels.map((lb) => `<span>[${esc(lb)}]</span>`).join('')}</div>
+          </div>
+          <div class="fj-row-actions">
+            <button class="btn active" data-dispatch-issue="${iss.number}" data-issue-title="${esc(iss.title)}" ${isSending ? 'disabled' : ''} title="Send issue #${iss.number} to this agent">Send</button>
+          </div>
+        </div>
+      `).join('')
+    : `<div class="empty" style="padding:10px">No open issues.</div>`;
+
+  return `
+    <div class="fj-panel">
+      ${details.error ? `<div class="toast" style="color:var(--error)">⚠ ${esc(details.error)}</div>` : ''}
+      <div class="fj-section">
+        <div class="fj-section-title">${__FORGEJO_ACTIONS_ICON__ || '▶'} Actions Runs (${details.runs.length})</div>
+        ${runsHtml}
+      </div>
+      <div class="fj-section">
+        <div class="fj-section-title">${__PR_ICON__ || 'PR'} Open Pull Requests (${details.pulls.length})</div>
+        ${pullsHtml}
+      </div>
+      <div class="fj-section">
+        <div class="fj-section-title">${__ISSUE_ICON__ || '●'} Open Issues (${details.issues.length})</div>
+        ${issuesHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderDrawer(mobile = false): string {
   if (!followingAgentId || !currentData) return '';
   const agent = currentData.agents.find((a) => a.id === followingAgentId);
   if (!agent) return '';
 
+  const convName = getConversationName(agent);
+  const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
+  const isForgejo = agent.forge?.provider === 'forgejo';
+  const forgeUrl = agent.forge?.webUrl || agent.githubUrl || '';
+  const forgeLabel = isForgejo ? 'Forgejo ↗' : 'GitHub ↗';
+
   const feedHtml = followEvents.length > 0
-    ? [...followEvents].reverse().map((ev) => `
+    ? [...followEvents].reverse().slice(0, mobile ? 10 : 20).map((ev) => `
         <div class="feed-item">
           <div class="feed-meta">
             <span>STEP #${ev.step ?? '?'} · ${esc(ev.type)}</span>
@@ -525,13 +952,55 @@ function renderDrawer(): string {
       `).join('')
     : `<div class="empty">No artifacts saved for this agent yet.</div>`;
 
+  const bodyHtml =
+    drawerTab === 'artifacts'
+      ? `<div class="artifact-list">${artifactsHtml}</div>`
+      : drawerTab === 'forgejo' && isForgejo
+        ? renderForgejoDrawerTab(agent)
+        : `<div class="feed">${feedHtml}</div>`;
+
+  if (mobile) {
+    return `
+      <div class="drawer-backdrop m-drawer-backdrop" id="drawerBackdrop">
+        <aside class="drawer m-drawer">
+          <div class="drawer-head m-drawer-head">
+            <div style="min-width:0;flex:1">
+              <div class="m-drawer-badges">
+                <div class="state-badge m-state ${esc(agent.state)}">
+                  <span class="dot ${pulseClass}"></span>
+                  <span>${esc(agent.state)}</span>
+                </div>
+                <span class="m-project">◈ ${esc(agent.project)}</span>
+              </div>
+              <div class="m-drawer-title">${esc(convName)}</div>
+              ${followToast ? `<div class="toast" style="margin-top:6px">${esc(followToast)}</div>` : ''}
+            </div>
+            <button class="btn m-icon-btn" id="closeDrawer" aria-label="Close">✕</button>
+          </div>
+          <div class="drawer-actions m-drawer-tabs">
+            <button class="btn m-tab-btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Activity</button>
+            <button class="btn m-tab-btn ${drawerTab === 'artifacts' ? 'active' : ''}" id="drawerTabArtifacts">Artifacts (${artifacts.length})</button>
+            ${isForgejo ? `<button class="btn m-tab-btn forgejo-btn ${drawerTab === 'forgejo' ? 'active' : ''}" id="drawerTabForgejo">${__FORGEJO_LOGO__ || ''} Forgejo</button>` : ''}
+            ${forgeUrl ? `<button class="btn m-tab-btn ${isForgejo ? 'forgejo-btn' : ''}" data-open-url="${esc(forgeUrl)}">${forgeLabel}</button>` : ''}
+          </div>
+          ${bodyHtml}
+          <form class="reply-form m-reply-form" id="replyForm">
+            <input class="reply-input m-reply-input" id="replyInput" type="text" placeholder="Message this conversation…" value="${esc(replyDraft)}" ${isSending ? 'disabled' : ''} />
+            <button class="btn active m-send-btn" type="submit" ${isSending ? 'disabled' : ''}>${isSending ? '…' : 'Send'}</button>
+          </form>
+        </aside>
+      </div>
+    `;
+  }
+
   return `
     <div class="drawer-backdrop" id="drawerBackdrop">
       <aside class="drawer">
         <div class="drawer-head">
           <div>
             <div class="project-badge">◈ ${esc(agent.project)}</div>
-            <div class="task-text" style="margin-top:8px">${esc(agent.task)}</div>
+            <div class="conv-name" style="margin-top:8px">${esc(convName)}</div>
+            ${agent.task && agent.task !== convName ? `<div class="task-text" style="margin-top:4px;font-size:13px;color:var(--text-1)">${esc(agent.task)}</div>` : ''}
             <div class="timestamp" style="margin-top:4px">conversation://${esc(agent.id)}</div>
             ${followToast ? `<div class="toast" style="margin-top:4px">${esc(followToast)}</div>` : ''}
           </div>
@@ -540,7 +1009,7 @@ function renderDrawer(): string {
         <div class="drawer-actions">
           <button class="btn active" id="gotoConvBtn">📋 Copy Conversation ID</button>
           ${agent.projectPath ? `<button class="btn" id="openFolderBtn">📁 Project Folder</button>` : ''}
-          ${agent.githubUrl ? `<button class="btn" data-open-url="${esc(agent.githubUrl)}">GitHub ↗</button>` : ''}
+          ${forgeUrl ? `<button class="btn ${isForgejo ? 'forgejo-btn' : ''}" data-open-url="${esc(forgeUrl)}">${forgeLabel}</button>` : ''}
         </div>
         <div class="drawer-actions">
           <button class="btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Live Feed</button>
@@ -548,11 +1017,12 @@ function renderDrawer(): string {
             ${__GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="" />` : '✦'}
             <span>Artifacts (${artifacts.length})</span>
           </button>
+          ${isForgejo ? `<button class="btn forgejo-btn ${drawerTab === 'forgejo' ? 'active' : ''}" id="drawerTabForgejo">${__FORGEJO_LOGO__ || ''} Forgejo</button>` : ''}
           <span class="chip">IN ${formatTokens(agent.tokens?.input)}</span>
           <span class="chip">OUT ${formatTokens(agent.tokens?.output)}</span>
           <span class="chip">CACHED ${formatTokens(agent.tokens?.cached)}</span>
         </div>
-        ${drawerTab === 'artifacts' ? `<div class="artifact-list">${artifactsHtml}</div>` : `<div class="feed">${feedHtml}</div>`}
+        ${bodyHtml}
         <form class="reply-form" id="replyForm">
           <input class="reply-input" id="replyInput" type="text" placeholder="Send instruction directly to this agent…" value="${esc(replyDraft)}" ${isSending ? 'disabled' : ''} />
           <button class="btn active" type="submit" ${isSending ? 'disabled' : ''}>${isSending ? 'Sending…' : 'Send ↵'}</button>
@@ -560,6 +1030,87 @@ function renderDrawer(): string {
       </aside>
     </div>
   `;
+}
+
+async function loadForgejoDetails(agent: AgentInfo): Promise<void> {
+  const forge = agent.forge;
+  if (!forge || forge.provider !== 'forgejo') return;
+  const key = `${forge.owner}/${forge.repo}`;
+  forgejoDetailsLoading = true;
+  forgejoDetailsKey = key;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'forgejo_repo_details',
+      arguments: { owner: forge.owner, repo: forge.repo, host: forge.host },
+    });
+    const sc = res?.structuredContent as unknown as ForgejoRepoDetails | undefined;
+    if (sc) forgejoDetails = sc;
+  } catch (err) {
+    logClientError('forgejo_repo_details', err);
+  } finally {
+    forgejoDetailsLoading = false;
+    render();
+  }
+}
+
+async function mergeForgejoPr(agent: AgentInfo, prNumber: number): Promise<void> {
+  const forge = agent.forge;
+  if (!forge || forge.provider !== 'forgejo' || forgejoActionBusy) return;
+  forgejoActionBusy = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'forgejo_action',
+      arguments: { op: 'merge_pr', owner: forge.owner, repo: forge.repo, index: prNumber, host: forge.host },
+    });
+    const sc = res?.structuredContent as { ok?: boolean; statusMsg?: string } | undefined;
+    followToast = sc?.statusMsg || `Merged PR #${prNumber}`;
+    await loadForgejoDetails(agent);
+    void refreshNow();
+  } catch (err) {
+    logClientError('merge_pr', err);
+    followToast = `Merge failed: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    forgejoActionBusy = false;
+    render();
+  }
+}
+
+async function markForgejoNotificationsRead(): Promise<void> {
+  if (forgejoActionBusy) return;
+  forgejoActionBusy = true;
+  render();
+  try {
+    await app.callServerTool({
+      name: 'forgejo_action',
+      arguments: { op: 'mark_notifications_read' },
+    });
+    await refreshNow();
+  } catch (err) {
+    logClientError('mark_notifications_read', err);
+  } finally {
+    forgejoActionBusy = false;
+    render();
+  }
+}
+
+async function retryForgejoConnection(): Promise<void> {
+  if (forgejoActionBusy) return;
+  forgejoActionBusy = true;
+  render();
+  try {
+    await app.callServerTool({
+      name: 'forgejo_action',
+      arguments: { op: 'retry_connection' },
+    });
+    await refreshNow();
+  } catch (err) {
+    logClientError('retry_forgejo', err);
+  } finally {
+    forgejoActionBusy = false;
+    render();
+  }
 }
 
 async function dispatchToAgent(agentId: string, message: string): Promise<void> {
@@ -657,11 +1208,34 @@ function setupPolling(): void {
     pollTimer = null;
   }
   if (autoRefresh) {
+    const intervalMs = isMobileMode() ? 6000 : 4000;
     pollTimer = window.setInterval(() => {
-      void refreshNow();
-    }, 4000);
+      if (!document.hidden) {
+        void refreshNow();
+      }
+    }, intervalMs);
   }
 }
+
+let resizeDebounce: number | null = null;
+window.addEventListener('resize', () => {
+  if (viewModeOverride !== 'auto') return;
+  if (resizeDebounce !== null) window.clearTimeout(resizeDebounce);
+  resizeDebounce = window.setTimeout(() => {
+    const nowMobile = detectMobile();
+    if (nowMobile !== lastDetectedMobile) {
+      lastDetectedMobile = nowMobile;
+      setupPolling();
+      render();
+    }
+  }, 150);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && autoRefresh) {
+    void refreshNow();
+  }
+});
 
 // Register handlers BEFORE connect()
 app.ontoolinput = () => {
@@ -681,6 +1255,7 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init(): Promise<void> {
+  lastDetectedMobile = detectMobile();
   render();
   await app.connect();
   const ctx = app.getHostContext();

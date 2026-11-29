@@ -7,15 +7,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.join(__dirname, 'dist');
 fs.mkdirSync(outDir, { recursive: true });
 
-const iconPath = path.join(__dirname, '..', 'assets', 'artifacts-icon.jpg');
-const iconDataUri = fs.existsSync(iconPath)
-  ? `data:image/jpeg;base64,${fs.readFileSync(iconPath).toString('base64')}`
-  : '';
+function readDataUri(relPath, mime) {
+  const full = path.join(__dirname, '..', 'assets', relPath);
+  return fs.existsSync(full) ? `data:${mime};base64,${fs.readFileSync(full).toString('base64')}` : '';
+}
 
-const wrenchPath = path.join(__dirname, '..', 'assets', 'wrench.png');
-const wrenchDataUri = fs.existsSync(wrenchPath)
-  ? `data:image/png;base64,${fs.readFileSync(wrenchPath).toString('base64')}`
-  : '';
+function readSvg(relPath) {
+  const full = path.join(__dirname, '..', 'assets', relPath);
+  return fs.existsSync(full) ? fs.readFileSync(full, 'utf-8').trim() : '';
+}
+
+const iconDataUri = readDataUri('artifacts-icon.jpg', 'image/jpeg');
+const wrenchDataUri = readDataUri('wrench.png', 'image/png');
 
 const result = await esbuild.build({
   entryPoints: [path.join(__dirname, 'src', 'main.ts')],
@@ -26,6 +29,11 @@ const result = await esbuild.build({
   define: {
     __GAUNTLET_ICON__: JSON.stringify(iconDataUri),
     __WRENCH_ICON__: JSON.stringify(wrenchDataUri),
+    __FORGEJO_LOGO__: JSON.stringify(readSvg('forgejo-logo.svg')),
+    __FORGEJO_ACTIONS_ICON__: JSON.stringify(readSvg('forgejo-actions.svg')),
+    __PR_ICON__: JSON.stringify(readSvg('icon-pr.svg')),
+    __ISSUE_ICON__: JSON.stringify(readSvg('icon-issue.svg')),
+    __BELL_ICON__: JSON.stringify(readSvg('icon-bell.svg')),
   },
   write: false,
 });

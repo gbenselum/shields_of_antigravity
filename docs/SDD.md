@@ -1,0 +1,219 @@
+# Shields of Antigravity — Feature Backlog SDD
+
+> **Purpose:** Living Software Design Document capturing future feature ideas and implementation blueprints. No implementation is performed when adding items here—each entry specifies architecture, files touched, and open questions so any future session can build it cleanly.
+
+---
+
+## Idea 01: Replace Live Telemetry Radar with a Data-Driven Galaga Mini-Loop
+
+- **Status:** Ready for Implementation
+- **Target Component:** `renderRadar()` in [main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L197-L236) and `.radar-*` styles in [template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L177-L211)
+- **Container Footprint:** `156×156px` viewport inside `.radar-card` (plus caption underneath).
+- **Locked Decisions:**
+  - **Mode:** Data-driven (reflects live agent telemetry).
+  - **Interactivity:** Passive loop only (not playable).
+  - **Caption:** `"That man is playing Galaga!"`
+  - **Mobile Mode:** Desktop only — omitted in Mobile mode (`if (mobile)`), matching the current radar. The animation loop must pause/stop (`cancelAnimationFrame`) whenever the UI enters Mobile mode or the tab is hidden (`document.hidden`) to avoid unnecessary CPU/battery use.
+
+### Data-Driven Concept
+Each tracked agent (up to 18, matching the current radar cap) is represented as an alien ship in the Galaga formation, and live system activity drives the loop's pace:
+- **Agent → Ship Mapping:**
+  - `ERROR` → **Boss Galaga** (top row, red `#ef4444`) — top priority target; swoops aggressively.
+  - `ACTIVE` → **Butterfly** (mid row, emerald `#10b981`) — periodically peels off to dive.
+  - `STANDBY` → **Bee** (lower row, amber `#f59e0b`) — holds formation with gentle wing-flap/sway.
+  - `IDLE` → **Dimmed Scout** (outer/back slots, slate `#64748b`) — stationary in formation.
+  - *Empty state (0 agents):* Calm 3-ship attract-mode loop so the viewport is never blank.
+- **Activity-Driven Loop:**
+  - **Starfield speed & dive tempo** scale with the number of `ACTIVE` + `ERROR` agents (calm cruise when idle, lively dogfight when busy).
+  - **Autonomous Starfighter (bottom):** Tracks diving ships (prioritizing `ERROR` Bosses, then `ACTIVE` Butterflies), strafes into alignment, and fires vertical laser bolts.
+  - **Hit & Respawn:** Shot-down divers burst into a 3-frame pixel explosion, then fly back into their formation slot so the ship count always stays synced with live agents.
+  - **Palette:** Dashboard telemetry colors (`#10b981`, `#f59e0b`, `#ef4444`, `#64748b`, `#38bdf8` fighter/lasers) on `--bg-1` dark space.
+
+### Proposed Implementation Plan
+1. **Rendering Engine (`<canvas>`):**
+   - Replace `<svg class="radar-svg">` with `<canvas class="galaga-canvas" width="156" height="156">` (`image-rendering: pixelated`) driven by a single `requestAnimationFrame` loop.
+   - **Decouple lifecycle from polling:** Mount the canvas controller once (or re-bind state via `updateAgents(agents)`) instead of destroying/recreating DOM on every telemetry refresh, so the animation never stutters.
+2. **Inline Pixel Sprites (`ui/src/galaga.ts`):**
+   - Compact 8×8 / 11×8 pixel bitmaps for Boss Galaga, Butterfly, Bee, Player Fighter, Laser Bolt, and 3-frame Explosion (zero external image assets).
+   - 2-frame wing-flap animation synced to formation sway.
+3. **State Diffing:**
+   - On each poll, reconcile `agents.slice(0, 18)` against active formation slots by agent ID so existing ships smoothly transition color/type on state change without resetting mid-dive.
+   - Optional lightweight hover hit-test on canvas to show `project — STATE: task` as a native `title` attribute (preserving current radar hover info).
+4. **Caption & Accessibility:**
+   - Set `.radar-caption` text to `"That man is playing Galaga!"` (check wrapping/font-size so it fits cleanly inside `.radar-card`).
+   - Respect `prefers-reduced-motion: reduce` (render static formation reflecting current agent states).
+5. **Files to Modify / Add:**
+   - **Add:** `ui/src/galaga.ts` (sprite bitmaps, starfield, formation/dive/fighter state machine, `updateAgents()` reconciler).
+   - **Modify:** [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts) (replace `renderRadar()` markup and wire `updateAgents()` without tearing down the canvas).
+   - **Modify:** [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html) (replace `.radar-svg` / `.radar-sweep` CSS with `.galaga-canvas` pixelated styling and caption fit).
+
+---
+
+## Idea 02: Display Active Agent & Loaded Skills per Conversation
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Backend parser: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1195-L1290)
+  - Frontend types, search filter & card renderers: `AgentInfo`, `renderCard()`, `renderMobileCard()`, `renderDrawer()`, and search filter in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Styles: chip/badge classes in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **What "Agent" includes:** All three — (a) subagent types/roles, (b) custom agent/persona definitions, and (c) the LLM model.
+  - **Swarm Rule:** When a conversation is swarming, collapse the agent badge cleanly to **`SWARM` + lead/coordinator model** (avoiding noisy per-worker clutter on the card).
+  - **Mobile Visibility:** Show skill & agent badges on **both Desktop and Mobile cards** (compact/truncatable on Mobile so cards stay scannable), plus full details in the drawer.
+  - **Searchable:** Typing a skill name, agent/subagent type, custom agent name, `"swarm"`, or model name in the search bar filters matching conversations.
+
+### Problem Statement
+The Antigravity UI doesn't make it obvious at a glance **which agent/mode/model** is handling a conversation or **which skills** have been loaded into that conversation. S.H.I.E.L.D. already parses each conversation's `transcript.jsonl`, so we can surface this cleanly on every conversation card, mobile card, and detail drawer.
+
+### Implementation Plan
+1. **Backend Extraction (`bin/shield-server.py`):**
+   - **Skill Detection:** Scan `tool_calls` in `transcript.jsonl` for `read_file` / `view_file` where `args.Path` ends with `/SKILL.md`. Extract the skill slug from the parent folder name (`.../skills/<skill-name>/SKILL.md` → `<skill-name>`), deduplicate in activation order, and return `skills: string[]`.
+   - **Custom Agent / Persona Detection:** Detect `define_subagent` calls (`args.Name`) and `read_file` calls targeting custom agent definitions (e.g., `.../.agent/agents/<name>.md` or `.../agents/<name>.md`), returning `customAgents: string[]`.
+   - **Subagent Detection (Enhanced):** Upgrade `invoke_subagent` parsing to return structured `subagents: Array<{ type: string; role: string; model?: string }>` instead of flat role strings.
+   - **Swarm Detection:** Detect `swarm` tool calls (or `/swarm` user prompt) and set `isSwarm: boolean` + `leadModel: string` (the coordinator's `model`).
+   - **Head + Tail Scanning / Mtime Cache:** Since skills and custom agents are often loaded near the start of a conversation (outside `_read_tail_lines()`), scan the head chunk or maintain an in-memory `(conv_id, mtime, size)` cache for extracted skills/agents so early-loaded skills are never dropped on long conversations without hurting poll latency.
+2. **Frontend Display (`ui/src/main.ts` & `ui/src/template.html`):**
+   - **Swarm Override:** If `agent.isSwarm` is true, render a single crisp `SWARM · <leadModel>` badge on the card (instead of listing every subagent/worker).
+   - **Non-Swarm Agent Display:** Show the active LLM model alongside any custom agent badge(s) and structured subagent chip(s) (`SUB: <type> · <role>`).
+   - **Skill Chips:** Distinct pill style (e.g., `⚡ <skill-name>`) alongside agent chips on **both Desktop (`renderCard`) and Mobile (`renderMobileCard`)** cards (cap visible chips on mobile with `+N` overflow if many skills are loaded).
+   - **Detail Drawer (`renderDrawer`):** Show the complete list of loaded skills, custom agents, model, and invoked subagents/swarm status.
+3. **Search Integration (`ui/src/main.ts`):**
+   - Extend the conversation search haystack to include `skills`, `customAgents`, `subagents` (`type` + `role`), `model`, and `"swarm"` when `isSwarm` is true.
+
+---
+
+## Idea 03: Upgraded Token Meter, Estimated Cost (Google AI Studio) & Card Visual Rework
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Backend pricing & aggregation: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1229-L1238)
+  - Frontend token meter, project cost rollup & reworked cards: `renderCard()`, `renderMobileCard()`, `renderDrawer()`, and overview/project summary in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L361-L374)
+  - Styles: card layout, colors, spacing, and `.token-row` / `.tok-*` in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L518-L545)
+- **Locked Decisions:**
+  - **Pricing Scope:** Google AI Studio (Gemini) pricing only. Any unrecognized or non-Gemini model displays **`N/A`** (with tooltip explaining no matched Gemini rate).
+  - **Cost Rollup:** Aggregate **Total Estimated Cost by Project** (in addition to per-conversation cost on each card/drawer).
+  - **Card Visual Rework:** Rework card **colors, spacing, and hierarchy** holistically alongside Idea 02 (Agent/Skills/Swarm) and Idea 03 (Token Meter/Cost) so conversation cards match the visual polish of the main dashboard UI.
+
+### Problem Statement
+The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Cached`) with no visual meter and no cost estimate, and the conversation cards overall lag behind the main UI in color harmony and spacing. Adding Estimated Cost + Agent/Skill metadata is the right moment to rework the card layout cleanly.
+
+### Implementation Plan
+1. **Google AI Studio Pricing Table (`bin/shield-server.py` or `config/pricing.json`):**
+   - Maintain a structured USD-per-1M-tokens table for Gemini / Google AI Studio models with separate rates for:
+     - `input_per_1m` (uncached input tokens)
+     - `output_per_1m` (output + thinking tokens)
+     - `cached_per_1m` (context cache read tokens)
+     - Long-context tier (`> 200k` prompt tokens) where applicable.
+   - Normalize Antigravity Gemini model IDs to pricing entries; return `pricingMatched: false` (`N/A` in UI) for any non-Gemini or unknown model.
+   - Store rates in an easy-to-update JSON/dict so Google AI Studio price changes require no logic edits.
+2. **Per-Conversation & Per-Project Cost Aggregation (`bin/shield-server.py`):**
+   - **Per-entry calculation:** Compute cost per transcript entry using that entry's `model` (accurate across mid-conversation model switches) over the full mtime-cached transcript (sharing the cache layer from Idea 02).
+   - Return structured cost per conversation:
+     ```json
+     "cost": {
+       "totalUsd": 0.0423,
+       "inputUsd": 0.0120,
+       "outputUsd": 0.0281,
+       "cachedUsd": 0.0022,
+       "cacheSavingsUsd": 0.0185,
+       "pricingMatched": true
+     }
+     ```
+   - Return **`summary.costByProject`**: a map/sorted list of `{ project, totalUsd, conversationCount, hasUnmatched }` summing matched conversation costs per project.
+3. **Token Meter & Card Visual Rework (`ui/src/main.ts` & `ui/src/template.html`):**
+   - **Token & Cost Meter:** Replace `.token-row` with:
+     - Header strip: Total tokens + prominent **Estimated Cost pill** (e.g. `~$0.04` or `N/A`) + cache-hit % indicator.
+     - Thin **segmented proportional bar** (Input / Output / Cached) using refined, cohesive palette tokens.
+     - Aligned compact `IN` / `OUT` / `CACHED` values + hover tooltip with exact counts, matched rate tier, and `$` breakdown (including cache savings).
+   - **Project Cost Rollup UI:** Surface `costByProject` cleanly in the dashboard (e.g., compact project cost strip/badges in the overview or filter bar so clicking a project both shows its total spend and filters its conversations).
+   - **Holistic Card Rework:** Rebalance card padding, vertical rhythm, muted surfaces, border contrast, and color hierarchy so the combined new info (Agent/Swarm badge, Skill chips, Steps, Token/Cost Meter, Actions) feels as crisp and balanced as the main top dashboard UI.
+   - **Detail Drawer:** Mirror the upgraded Token & Cost Meter with full `$` breakdown in `renderDrawer()` instead of flat chips.
+
+---
+
+## Idea 04: Improved Artifact Viewing, Opening & Downloading Experience
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Backend artifact reader/exporter: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1324-L1345) & `open_target()` ([L1563-L1573](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1563-L1573))
+  - Frontend artifact list & viewer: `renderDrawer()` & click handlers in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L769-L774) & [L942-L958](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L942-L958)
+  - Styles: artifact viewer, markdown typography & action buttons in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Architecture:** **Option D (Hybrid — In-App Viewer + Download + Copy + Desktop Host Open)**.
+  - **Primary Click / Tap (Desktop & Mobile):** Opens the **In-App Viewer** immediately inside the drawer/overlay.
+
+### Implementation Plan
+1. **Backend Tools (`bin/shield-server.py`):**
+   - **Add `read_artifact(convId, artifactPath)`:**
+     - Strictly validate `Path(artifactPath).resolve()` is inside `(BRAIN_DIR / convId).resolve()` (prevent path traversal).
+     - Enforce a safe size cap (e.g., `2 MB` for text, `5 MB` for images/binaries) with a clean truncation/too-large message.
+     - Return `{ name, path, mimeType, sizeBytes, encoding: "utf-8" | "base64", content }`.
+   - **Add `save_artifact_to_downloads(convId, artifactPath)` (Fallback action):**
+     - Copies the validated artifact into `~/Downloads/<filename>` (auto-suffixing if a collision exists) and returns `{ savedPath, statusMsg }` — used when an MCP iframe sandbox blocks browser `<a download>`.
+   - **Keep `open_artifact` (`xdg-open`):** Retained for the Desktop-only `↗ Open on Host` button.
+2. **In-App Artifact Viewer (`ui/src/main.ts` + optional `ui/src/markdown.ts`):**
+   - **Markdown (`.md`):** Lightweight safe Markdown renderer (HTML-escaped first, supporting headings, bold/italic, inline code, fenced code blocks, lists/checklists, links, blockquotes, and tables).
+   - **Images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`):** Inline `data:` URL image preview with click-to-zoom / fit-to-width.
+   - **Code / Text / JSON (`.json`, `.txt`, `.log`, `.ts`, `.py`, etc.):** Monospace scrollable preformatted viewer (pretty-printing valid JSON).
+   - **Other binaries (`.pdf`, `.zip`, etc.):** Metadata card (filename, size, type) with prominent `⬇ Download` button.
+3. **Action Toolbar (on Viewer Header & Quick Actions on Row):**
+   - **`⬇ Download`:** Creates a `Blob` + `<a download="<name>">` trigger for browser/Mobile downloads; if blocked or on Desktop host-download preference, falls back to `save_artifact_to_downloads` (`~/Downloads`).
+   - **`📋 Copy`:** Copies raw text/markdown content (or file path for binary files) with brief `"Copied!"` feedback.
+   - **`↗ Open on Host` (Desktop only):** Invokes existing `open_artifact` (`xdg-open`) or `app.openLink({ url: "file://..." })`.
+   - **`← Back`:** Smoothly returns from the artifact viewer to the conversation's artifact list inside the drawer without closing the drawer.
+
+---
+
+## Idea 05: Forgejo `workflow_dispatch` Manual Triggers (Phase 3)
+
+- **Status:** Draft (Pending Clarifications)
+- **Reference:** Phase 3 in [forgejo_integration_plan.md](file:///home/gabriel/Projects/shields_of_antigravity/docs/forgejo_integration_plan.md#L41-L44)
+- **Target Components:**
+  - Backend Forgejo client & MCP tool: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Frontend Forgejo drawer tab & quick action: `renderForgejoDrawerTab()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L845)
+
+### Implementation Plan
+1. **List Dispatchable Workflows (`bin/shield-server.py`):**
+   - Query Forgejo `GET /api/v1/repos/{owner}/{repo}/actions/workflows` (or inspect `.forgejo/workflows/*.yml` / `.github/workflows/*.yml` locally for `workflow_dispatch:` + optional `inputs:`).
+   - Return available workflows (name, filename, default branch, and any `workflow_dispatch` inputs) in the Forgejo details payload.
+2. **Trigger Endpoint (`bin/shield-server.py`):**
+   - Add MCP tool `trigger_forgejo_workflow(owner, repo, workflow, ref, inputs?)` calling:
+     `POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches` with `{ "ref": ref, "inputs": inputs }`.
+   - Return immediate status + refresh the Actions run list after a short delay so the newly queued run appears live.
+3. **UI Controls (Desktop & Mobile):**
+   - In the **Forgejo Drawer Tab**, add a **"Run Workflow" (`▶`)** section listing dispatchable workflows, branch selector (defaulting to current/default branch), optional input fields if defined, and a confirm-and-run button with live feedback toast.
+   - *(Optional)* Quick-run shortcut button directly on the card or right-click menu for the repo's primary workflow.
+
+### Open Questions
+- [ ] Should triggering a workflow require a quick confirmation (e.g. pick branch / confirm button) to prevent accidental deploys on Mobile, or 1-tap run on the default branch?
+- [ ] Do your Forgejo workflows use `workflow_dispatch` **inputs** (like `environment: prod/staging`), or mostly parameterless triggers?
+
+---
+
+## Idea 06: Desktop Card Navigation & Power-User Shortcuts
+
+- **Status:** Draft (Pending Navigation Model Selection)
+- **Target Components:**
+  - Frontend card interactions, drawer navigation & keyboard shortcuts: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Backend launcher (if terminal jump selected): `open_target()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1550-L1587)
+  - Styles: context menu / focus ring / command palette in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+
+### Context
+Antigravity MCP Apps do not currently expose a native host API to switch the active conversation tab directly. We want a fast, frictionless Desktop navigation model that works around this cleanly today and can seamlessly upgrade if a native switch API lands later.
+
+### Pitched Navigation Models
+1. **Option 1 — Left-Click = Live Follow Drawer + Right-Click = Ops Context Menu (Recommended):**
+   - **Left-click card** → opens the right-side **Live Follow Drawer** immediately (matches Mobile tap; zero friction).
+   - **Right-click card** → custom dark S.H.I.E.L.D. context menu: *Live Follow*, *View Artifacts*, *Copy `conversation://<id>`*, *Open in Terminal (`agy --conversation <id>`)*, *Open Project Folder*, *Run Forgejo Workflow* (when available).
+   - Drawer header includes 1-click **Jump** buttons (`📋 Copy Link` + `⌘ Terminal`).
+2. **Option 2 — Left-Click = Configurable Jump + Right-Click = Live Follow Drawer:**
+   - **Left-click card** → executes user-chosen default jump (`Copy conversation://<id>` with toast, OR launch `agy --conversation <id>` in terminal).
+   - **Right-click card** → opens the **Live Follow Drawer** directly.
+3. **Option 3 — Keyboard-First Ops Layer (Composable with Option 1 or 2):**
+   - `↑/↓` or `j/k` to navigate cards, `Enter` to open Live Follow, `a` for Artifacts, `f` for Forgejo, `c` to copy link, `/` to focus search, `Esc` to close.
+   - **Drawer Prev/Next (`[ / ]` or header arrows):** Flip between agents while keeping the drawer open.
+   - **Quick Command Palette (`Ctrl+K`):** Jump to any conversation, filter by project/skill, or trigger a workflow from anywhere.
+
+### Open Questions
+- [ ] Between **Option 1** (Left-click = Drawer, Right-click = Context Menu) and **Option 2** (Left-click = Jump/Copy/Terminal, Right-click = Drawer), which feels more natural to your daily workflow?
+- [ ] Do you want the **Keyboard / Drawer Prev-Next / `Ctrl+K`** layer (Option 3) bundled in too?
