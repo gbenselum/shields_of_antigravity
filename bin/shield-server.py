@@ -1301,20 +1301,21 @@ def _parse_workspace_uris(raw: str) -> str:
     return ""
 
 
-def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str], Dict[str, Tuple[str, bool]]]:
-    """Load conversation titles, workspace paths, and live run status from Antigravity's local summaries DB and annotations."""
+def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str], Dict[str, Tuple[str, bool]], Dict[str, Tuple[str, str]]]:
+    """Load conversation titles, workspace paths, live run status, and parent/agent info from Antigravity's local summaries DB and annotations."""
     names: Dict[str, str] = {}
     workspaces: Dict[str, str] = {}
     run_states: Dict[str, Tuple[str, bool]] = {}
+    parent_info: Dict[str, Tuple[str, str]] = {}
     db_path = APP_DATA_DIR / "conversation_summaries.db"
     if db_path.is_file():
         conn = None
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
             cur = conn.execute(
-                "SELECT conversation_id, title, workspace_uris, status, not_fully_idle FROM conversation_summaries"
+                "SELECT conversation_id, title, workspace_uris, status, not_fully_idle, parent_conversation_id, agent_name FROM conversation_summaries"
             )
-            for cid, title, ws_uris, db_status, not_fully_idle in cur.fetchall():
+            for cid, title, ws_uris, db_status, not_fully_idle, parent_cid, agent_name in cur.fetchall():
                 if not cid:
                     continue
                 cid_str = str(cid)
@@ -1326,6 +1327,8 @@ def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str], Dict[
                         workspaces[cid_str] = ws_path
                 if db_status:
                     run_states[cid_str] = (str(db_status).strip(), bool(not_fully_idle))
+                if parent_cid or agent_name:
+                    parent_info[cid_str] = (str(parent_cid or "").strip(), str(agent_name or "").strip())
         except Exception as exc:
             logger.debug("Could not read conversation_summaries.db: %s", exc)
         finally:
@@ -1355,11 +1358,11 @@ def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str], Dict[
                     pass
         except Exception as exc:
             logger.debug("Could not read annotations dir: %s", exc)
-    return names, workspaces, run_states
+    return names, workspaces, run_states, parent_info
 
 
 def _load_conversation_names() -> Dict[str, str]:
-    names, _, _ = _load_conversation_metadata()
+    names, _, _, _ = _load_conversation_metadata()
     return names
 
 
@@ -1606,6 +1609,7 @@ def _inspect_conversation(
     conv_names: Optional[Dict[str, str]] = None,
     conv_workspaces: Optional[Dict[str, str]] = None,
     conv_run_states: Optional[Dict[str, Tuple[str, bool]]] = None,
+    conv_parents: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> Optional[Dict[str, Any]]:
     transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
     if not transcript.is_file():
@@ -1846,6 +1850,27 @@ def _inspect_conversation(
         "cached": total_cached_tokens,
     }
 
+    parent_cid, db_agent_name = (conv_parents or {}).get(conv_id, ("", ""))
+    is_swarm = bool(full_meta.get("isSwarm"))
+    if is_swarm:
+        entity_role = "swarm"
+    elif parent_cid:
+        entity_role = "subagent"
+    else:
+        entity_role = "agent"
+
+    subagent_type = ""
+    if entity_role == "subagent":
+        hint = f"{db_agent_name} {conv_name} {initial_prompt}".lower()
+        if "browser" in hint:
+            subagent_type = "browser"
+        elif "research" in hint:
+            subagent_type = "research"
+        elif "image" in hint:
+            subagent_type = "image-generator"
+        else:
+            subagent_type = "generic"
+
     return {
         "id": conv_id,
         "shortId": conv_id[:8].upper(),
@@ -1857,11 +1882,13 @@ def _inspect_conversation(
         "actionsRunning": actions_running,
         "forge": forge,
         "state": state,
+        "entityRole": entity_role,
+        "subagentType": subagent_type,
         "task": current_task,
         "prompt": initial_prompt or "Untitled operation",
         "model": final_model,
         "leadModel": full_meta.get("leadModel") or final_model,
-        "isSwarm": bool(full_meta.get("isSwarm")),
+        "isSwarm": is_swarm,
         "swarmWorkerCount": int(full_meta.get("swarmWorkerCount") or 0),
         "skills": full_meta.get("skills") or [],
         "customAgents": full_meta.get("customAgents") or [],
@@ -1910,11 +1937,11 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
             logger.exception(msg)
             errors.append(msg)
 
-        conv_names, conv_workspaces, conv_run_states = _load_conversation_metadata()
+        conv_names, conv_workspaces, conv_run_states, conv_parents = _load_conversation_metadata()
         candidates.sort(key=lambda x: x[0], reverse=True)
         for _, conv_dir in candidates[: max(limit, 50)]:
             try:
-                info = _inspect_conversation(conv_dir, now, conv_names, conv_workspaces, conv_run_states)
+                info = _inspect_conversation(conv_dir, now, conv_names, conv_workspaces, conv_run_states, conv_parents)
                 if info:
                     agents.append(info)
             except Exception as exc:

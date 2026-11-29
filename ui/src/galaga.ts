@@ -4,19 +4,21 @@ export interface GalagaSubagent {
   model?: string;
 }
 
+export type EntityRole = 'swarm' | 'agent' | 'subagent';
+type SubagentSpriteKind = 'browser' | 'research' | 'image-generator' | 'generic';
+
 export interface GalagaAgent {
   id: string;
   project: string;
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   task: string;
+  entityRole?: EntityRole;
+  subagentType?: string;
   isSwarm?: boolean;
   leadModel?: string;
   swarmWorkerCount?: number;
   subagents?: GalagaSubagent[];
 }
-
-type EntityRole = 'swarm' | 'agent';
-type SubagentSpriteKind = 'browser' | 'research' | 'image-generator' | 'generic';
 
 interface SpritePalette {
   '1': string; // Primary hull / state color
@@ -41,6 +43,7 @@ interface ShipSlot {
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   task: string;
   role: EntityRole;
+  subagentKind: SubagentSpriteKind;
   isSwarm: boolean;
   leadModel: string;
   subagentCount: number;
@@ -538,7 +541,8 @@ class GalagaController {
         const homeY = Math.min(maxFormY, topPad + (activeRowIdx + subRow) * rowStep);
 
         const a = list[i];
-        const role: EntityRole = a.isSwarm ? 'swarm' : 'agent';
+        const role: EntityRole = a.entityRole || (a.isSwarm ? 'swarm' : 'agent');
+        const subKind: SubagentSpriteKind = classifySubagentType(a.subagentType || '');
         const prev = existing.get(a.id);
         const escorts = buildEscorts(a, prev?.escorts);
         if (prev) {
@@ -546,7 +550,8 @@ class GalagaController {
           prev.state = a.state;
           prev.task = a.task;
           prev.role = role;
-          prev.isSwarm = Boolean(a.isSwarm);
+          prev.subagentKind = subKind;
+          prev.isSwarm = role === 'swarm';
           prev.leadModel = a.leadModel || '';
           prev.subagentCount = (a.subagents || []).length;
           prev.swarmWorkerCount = a.swarmWorkerCount || 0;
@@ -565,7 +570,8 @@ class GalagaController {
             state: a.state,
             task: a.task,
             role,
-            isSwarm: Boolean(a.isSwarm),
+            subagentKind: subKind,
+            isSwarm: role === 'swarm',
             leadModel: a.leadModel || '',
             subagentCount: (a.subagents || []).length,
             swarmWorkerCount: a.swarmWorkerCount || 0,
@@ -951,7 +957,12 @@ class GalagaController {
     for (const s of this.ships) {
       if (s.mode === 'respawning' && s.respawnDelay > 0) continue;
 
-      const sprite = s.role === 'swarm' ? SWARM_SPRITES[flapFrame] : AGENT_SPRITES[flapFrame];
+      const sprite =
+        s.role === 'swarm'
+          ? SWARM_SPRITES[flapFrame]
+          : s.role === 'subagent'
+            ? SUBAGENT_SPRITES[s.subagentKind][flapFrame]
+            : AGENT_SPRITES[flapFrame];
       const palette = getShipPalette(s.role, s.state, this.elapsed);
       const alpha = s.state === 'IDLE' && !s.isSwarm ? 0.65 : 1;
 
@@ -1017,6 +1028,36 @@ class GalagaController {
       1,
     );
   }
+}
+
+export function renderRoleMiniSvg(role: EntityRole, subagentType = ''): string {
+  let bitmap: string[];
+  let pal: SpritePalette;
+  if (role === 'swarm') {
+    bitmap = SWARM_SPRITES[0];
+    pal = { '1': '#c084fc', '2': '#38bdf8', '3': '#f472b6' };
+  } else if (role === 'subagent') {
+    const kind = classifySubagentType(subagentType);
+    bitmap = SUBAGENT_SPRITES[kind][0];
+    pal = { '1': '#818cf8', '2': '#38bdf8', '3': '#c084fc' };
+  } else {
+    bitmap = AGENT_SPRITES[0];
+    pal = { '1': '#38bdf8', '2': '#e0f2fe', '3': '#10b981' };
+  }
+
+  const rows = bitmap.length;
+  const cols = bitmap[0]?.length || 1;
+  const rects: string[] = [];
+  for (let r = 0; r < rows; r++) {
+    const line = bitmap[r];
+    for (let c = 0; c < cols; c++) {
+      const ch = line[c];
+      if (ch === '1' || ch === '2' || ch === '3') {
+        rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="${pal[ch]}"/>`);
+      }
+    }
+  }
+  return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 ${cols} ${rows}" shape-rendering="crispEdges" aria-hidden="true">${rects.join('')}</svg>`;
 }
 
 export const galaga = new GalagaController();

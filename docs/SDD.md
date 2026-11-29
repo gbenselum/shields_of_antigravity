@@ -6,7 +6,7 @@
 
 ## Idea 01: Replace Live Telemetry Radar with a Data-Driven Galaga Mini-Loop
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Component:** `renderRadar()` in [main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L197-L236) and `.radar-*` styles in [template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L177-L211)
 - **Container Footprint:** `156×156px` viewport inside `.radar-card` (plus caption underneath).
 - **Locked Decisions:**
@@ -51,7 +51,7 @@ Each tracked agent (up to 18, matching the current radar cap) is represented as 
 
 ## Idea 02: Display Active Agent & Loaded Skills per Conversation
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Backend parser: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1195-L1290)
   - Frontend types, search filter & card renderers: `AgentInfo`, `renderCard()`, `renderMobileCard()`, `renderDrawer()`, and search filter in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
@@ -84,7 +84,7 @@ The Antigravity UI doesn't make it obvious at a glance **which agent/mode/model*
 
 ## Idea 03: Upgraded Token Meter, Estimated Cost (Google AI Studio) & Card Visual Rework
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Backend pricing & aggregation: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1229-L1238)
   - Frontend token meter, project cost rollup & reworked cards: `renderCard()`, `renderMobileCard()`, `renderDrawer()`, and overview/project summary in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L361-L374)
@@ -133,7 +133,7 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
 
 ## Idea 04: Improved Artifact Viewing, Opening & Downloading Experience
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Backend artifact reader/exporter: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1324-L1345) & `open_target()` ([L1563-L1573](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1563-L1573))
   - Frontend artifact list & viewer: `renderDrawer()` & click handlers in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L769-L774) & [L942-L958](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L942-L958)
@@ -166,7 +166,7 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
 
 ## Idea 05: Forgejo `workflow_dispatch` Manual Triggers (Phase 3)
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Reference:** Phase 3 in [forgejo_integration_plan.md](file:///home/gabriel/Projects/shields_of_antigravity/docs/forgejo_integration_plan.md#L41-L44)
 - **Target Components:**
   - Backend Forgejo client & MCP tool: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
@@ -222,7 +222,7 @@ Antigravity MCP Apps do not currently expose a native host API to switch the act
 
 ## Idea 08: Expanded Galaga Hero Viewport — Desktop 2× Wide Layout & Mobile Full-Width Main Show
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Overview, Mobile shell & project cost markup: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L323-L338) & Mobile/Desktop branches
   - Overview grid, `.galaga-canvas`, `.stats-grid`, `.project-cost-strip`, `.m-galaga-card` CSS: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L167-L272) & [L1533-L1580](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
@@ -286,7 +286,7 @@ Galaga has become feature-rich enough to be the visual centerpiece on **both Des
 
 ## Idea 07: Galaga Swarm Mothership & Sub-Agent Escort Wings
 
-- **Status:** Ready for Implementation
+- **Status:** Implemented
 - **Target Components:**
   - Galaga renderer & state machine: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts)
   - Data pass-through: `GalagaAgent` mapping in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
@@ -351,3 +351,95 @@ Decouple **ship silhouette** (what kind of entity it is) from **ship color** (it
    - Author 2-frame animated multi-tone pixel matrices for `swarm` (`15×10`), `agent` (`11×8`), and the 4 `subagent` variants (`7×6`).
 4. **Legend / Tooltip Clarity:**
    - Update canvas hover tooltip to explicitly label role (`SWARM`, `AGENT`, `SUB-AGENT (<type>)`) alongside project and state.
+
+---
+
+## Idea 10: Android Companion App & Local/Remote HTTP Bridge
+
+- **Status:** Parked / Future Exploration (All options preserved for later)
+- **Target Components:**
+  - Backend HTTP bridge mode: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Frontend dual-transport adapter (MCP App + HTTP): [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Optional Android wrapper / native app project: `android/` (or PWA assets in `ui/`)
+
+### Prerequisite: Lightweight HTTP Bridge (`bin/shield-server.py --http`)
+Currently `shield-server.py` communicates only over MCP `stdio`. Any Android client needs a small HTTP/JSON bridge (using Python stdlib `ThreadingHTTPServer`, zero new dependencies):
+- **Endpoints:** Mirror existing MCP tools (`GET /api/telemetry`, `GET /api/follow/<id>`, `POST /api/send`, `GET /api/artifact`, `POST /api/forgejo/*`, plus serving `ui/dist/app.html`).
+- **Security & Connectivity:** Simple Bearer token / pairing secret (stored in `.env`, shareable via terminal QR code) accessed over **home LAN** or **Tailscale** (secure remote access from anywhere with no port-forwarding).
+- **Dual-Transport UI:** Add a tiny transport shim in `ui/src/main.ts` so the exact same UI calls `app.callServerTool(...)` inside Antigravity and `fetch('/api/...')` when opened in a browser / Android app.
+
+### Pitched Android Options
+1. **Option A — Installable Android PWA (Fastest, 100% UI Reuse, Zero APK Maintenance):**
+   - Add `manifest.json`, S.H.I.E.L.D. launcher icon, and a lightweight Service Worker to `ui/`.
+   - Tap **"Install App"** in Chrome on Android → full-screen standalone app on your home screen, running the exact same Mobile UI (including full-width Galaga, Live Follow, Artifacts, Forgejo). Every UI update is instant with zero APK rebuilds.
+2. **Option B — Hybrid Native Android APK (Kotlin WebView Shell + Native Superpowers):**
+   - Thin Android app hosting the Mobile UI WebView, **plus** native Android features a PWA can't easily do on LAN:
+     - **Native Push Alerts** when an agent hits `ERROR`, finishes, or a Forgejo build fails.
+     - **QR-Code Pairing** to configure server URL + token in one scan.
+     - **Android Home Screen Widget** (live Active / Standby / Error counters + quick open).
+3. **Option C — Full Native Kotlin / Jetpack Compose App:**
+   - Dedicated Android app consuming the `/api/*` JSON endpoints directly with native Material 3 cards, Compose Canvas Galaga, native haptics, widgets, and background notifications. Highest native polish, highest build/maintenance effort.
+
+### Open Questions
+- [ ] Which Android path do you want to plan for: **Option A (PWA)**, **Option B (Hybrid APK + Notifications/Widget)**, or **Option C (Full Native Kotlin/Compose)**?
+- [ ] How do you plan to reach your PC from your phone: **Home Wi-Fi (LAN) only**, or **Anywhere via Tailscale / VPN**?
+- [ ] Do you want **background phone notifications** (e.g., alert when an agent errors out or finishes)?
+
+---
+
+## Idea 11: Paginated Conversation List (Top 20 + "Show More" Button)
+
+- **Status:** Draft (Pending Clarifications)
+- **Target Components:**
+  - Frontend pagination state & list rendering (Desktop & Mobile): `filtered` rendering in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L713) & [L791](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L791), plus `refresh_agents` call ([L1764](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L1764))
+  - Button styling: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+
+### Problem Statement
+As the number of tracked conversations grows, rendering all cards at once (currently up to 50) clutters both the Desktop grid and Mobile list and slows down scrolling/DOM updates.
+
+### Proposed Implementation Plan
+1. **Client-Side Pagination State (`ui/src/main.ts`):**
+   - Introduce `const PAGE_SIZE = 20;` and `let visibleCount = PAGE_SIZE;`.
+   - Keep **KPI summary counts, Project Cost totals, Galaga formation, and Search/Filter** operating on the full fetched dataset so filtering/searching still finds older conversations immediately.
+   - Slice the rendered list to `const visible = filtered.slice(0, visibleCount);` in **both Desktop (`renderCard`) and Mobile (`renderMobileCard`)**.
+   - Reset `visibleCount = PAGE_SIZE` whenever the user changes the state filter, project filter, or search query.
+2. **"Show More" Control (`ui/src/main.ts` & `ui/src/template.html`):**
+   - When `filtered.length > visibleCount`, render a centered full-width footer button below the grid/list:
+     - e.g., **`Show More (showing 20 of 47 · +20)`** (and optionally a subtle `Collapse` link once expanded).
+   - Clicking **"Show More"** increments `visibleCount += PAGE_SIZE` and re-renders smoothly without losing scroll position.
+3. **Optional Server Limit Expansion (`ui/src/main.ts` & `bin/shield-server.py`):**
+   - Currently `refresh_agents` requests `{ limit: 50 }`. If the user wants to browse beyond 50 conversations, clicking "Show More" at the end of the loaded batch can bump `fetchLimit` (e.g. `50 → 100 → 150`) and re-fetch if more conversations exist on disk.
+
+### Open Questions
+- [ ] When you click **"Show More"**, should it load **+20 more** each click (`20 → 40 → 60…`) or **show all remaining** in one click?
+- [ ] Should "Show More" stop at the current **50-conversation server cap**, or dynamically fetch older conversations past 50 if you keep clicking?
+
+---
+
+## Idea 12: Role-Aware Active Status Badge on Cards (Swarm / Agent / Sub-Agent)
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Card state pill markup (Desktop & Mobile): `renderCard()` ([L518-L521](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L518-L521)) and `renderMobileCard()` ([L448-L451](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L448-L451)) in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Shared mini pixel-SVG role icons (matching Idea 09 Galaga sprites): [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) or `ui/src/main.ts`
+  - Role detection (`swarm` / `agent` / `subagent` + optional `subagentType`): [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Styles: `.state-badge.compound`, role segments & mini pixel icons in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Visual Style:** **Mix of Option A + Option B** — a two-tone split compound pill featuring a crisp `14×14` mini pixel-SVG icon matching the **Idea 09 Galaga sprites** on the left half and the pulsing `● ACTIVE` indicator on the right half.
+  - **Visibility Scope:** **Only when `ACTIVE`** (`STANDBY`, `IDLE`, and `ERROR` keep their standard quiet/focused `.state-badge` so active cards pop immediately).
+
+### Implementation Plan
+1. **Role Classification (`bin/shield-server.py` & `ui/src/main.ts`):**
+   - Expose `entityRole: 'swarm' | 'agent' | 'subagent'` (deriving `'swarm'` from `isSwarm`, `'subagent'` if the conversation is a spawned sub-agent/worker, else `'agent'`), plus optional `subagentType` (`browser` | `research` | `image-generator` | `generic`).
+2. **Mini Pixel-SVG Icons (`ui/src/galaga.ts` / `ui/src/main.ts`):**
+   - Export tiny crisp `14×14` inline SVGs (`shape-rendering="crispEdges"`) mirroring the **Idea 09 Galaga silhouettes**:
+     - `swarm` → Mothership icon (violet `#c084fc` + cyan `#38bdf8` core)
+     - `agent` → Cruiser / Butterfly icon (cyan `#38bdf8`)
+     - `subagent` → Compact Drone / type-specific icon (sky/indigo `#818cf8`)
+3. **Two-Tone Compound Active Pill (`ui/src/main.ts` & `ui/src/template.html`):**
+   - When `agent.state === 'ACTIVE'`, render `.state-badge.ACTIVE.compound` on **both Desktop (`renderCard`) and Mobile (`renderMobileCard`)**:
+     - **Swarm:** `[ <Mothership-svg> SWARM │ ● ACTIVE ]` (violet left half + emerald pulsing right half)
+     - **Agent:** `[ <Cruiser-svg> AGENT │ ● ACTIVE ]` (cyan left half + emerald pulsing right half)
+     - **Sub-Agent:** `[ <Drone-svg> SUB-AGENT │ ● ACTIVE ]` (indigo left half + emerald pulsing right half)
+   - When `agent.state !== 'ACTIVE'`, render the existing single-tone `.state-badge` unchanged.
+   - Keep pill padding/font-size compact so it fits cleanly in `.card-head` (Desktop) and `.m-card-top` (Mobile) with zero extra vertical height.

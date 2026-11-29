@@ -3,7 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import { galaga } from './galaga';
+import { galaga, renderRoleMiniSvg, type EntityRole } from './galaga';
 import { renderMarkdown } from './markdown';
 
 declare const __GAUNTLET_ICON__: string;
@@ -114,6 +114,8 @@ interface AgentInfo {
   actionsRunning?: boolean;
   forge?: ForgeInfo | null;
   state: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
+  entityRole?: EntityRole;
+  subagentType?: string;
   task: string;
   prompt: string;
   model: string;
@@ -424,6 +426,35 @@ function renderAgentAndSkillBadges(agent: AgentInfo, compact = false, full = fal
   return `<div class="${compact ? 'm-meta-badges' : 'meta-badges'}">${parts.join('')}</div>`;
 }
 
+function resolveEntityRole(agent: AgentInfo): EntityRole {
+  if (agent.entityRole === 'swarm' || agent.entityRole === 'subagent' || agent.entityRole === 'agent') {
+    return agent.entityRole;
+  }
+  return agent.isSwarm ? 'swarm' : 'agent';
+}
+
+function renderStateBadge(agent: AgentInfo, mobile = false): string {
+  const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
+  const mCls = mobile ? ' m-state' : '';
+  if (agent.state === 'ACTIVE') {
+    const role = resolveEntityRole(agent);
+    const roleLabel = role === 'swarm' ? 'SWARM' : role === 'subagent' ? 'SUB-AGENT' : 'AGENT';
+    const miniSvg = renderRoleMiniSvg(role, agent.subagentType || '');
+    return `
+      <div class="state-badge${mCls} ACTIVE compound" title="${esc(roleLabel)} · Active">
+        <span class="sb-role role-${esc(role)}">${miniSvg}<span>${roleLabel}</span></span>
+        <span class="sb-live"><span class="dot pulse"></span><span>ACTIVE</span></span>
+      </div>
+    `;
+  }
+  return `
+    <div class="state-badge${mCls} ${esc(agent.state)}">
+      <span class="dot ${pulseClass}"></span>
+      <span>${esc(agent.state)}</span>
+    </div>
+  `;
+}
+
 function renderMobileCard(agent: AgentInfo): string {
   const pulseClass = agent.state === 'ACTIVE' || agent.state === 'ERROR' ? 'pulse' : '';
   const convName = getConversationName(agent);
@@ -445,10 +476,7 @@ function renderMobileCard(agent: AgentInfo): string {
   return `
     <article class="m-card state-${esc(agent.state)}" data-mobile-agent-id="${esc(agent.id)}" role="button" tabindex="0">
       <div class="m-card-top">
-        <div class="state-badge m-state ${esc(agent.state)}">
-          <span class="dot ${pulseClass}"></span>
-          <span>${esc(agent.state)}</span>
-        </div>
+        ${renderStateBadge(agent, true)}
         <span class="m-age">${formatAge(agent.ageSeconds)}</span>
       </div>
       <div class="m-conv-name">${esc(convName)}</div>
@@ -515,10 +543,7 @@ function renderCard(agent: AgentInfo): string {
             <span>${esc(agent.project)}</span>
           </div>
         </div>
-        <div class="state-badge ${esc(agent.state)}">
-          <span class="dot ${pulseClass}"></span>
-          <span>${esc(agent.state)}</span>
-        </div>
+        ${renderStateBadge(agent, false)}
       </div>
 
       <div class="conv-name" title="${esc(convName)}">${esc(convName)}</div>
@@ -801,6 +826,8 @@ function render(): void {
       project: a.project,
       state: a.state,
       task: a.task,
+      entityRole: resolveEntityRole(a),
+      subagentType: a.subagentType || '',
       isSwarm: Boolean(a.isSwarm),
       leadModel: formatModelLabel(a.leadModel || a.model) || a.model,
       swarmWorkerCount: a.swarmWorkerCount || 0,
