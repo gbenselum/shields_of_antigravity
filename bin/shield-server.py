@@ -1516,8 +1516,8 @@ def _scan_transcript_full_meta(
                     usage_entries.append((em or lead_model, in_tok, out_tok, cache_tok))
 
                 if etype == "USER_INPUT":
-                    content_str = str(entry.get("content", ""))
-                    if re.search(r"(?:^|\s)/swarm\b", content_str):
+                    clean_req = _clean_user_prompt(str(entry.get("content", "")))
+                    if re.match(r"^/swarm(?:\s|$)", clean_req):
                         is_swarm = True
 
                 tool_calls = entry.get("tool_calls")
