@@ -4,6 +4,8 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { galaga, renderRoleMiniSvg, type EntityRole } from './galaga';
+import { topology } from './topology';
+import type { TelemetryVisualizer } from './visualizer';
 import { renderMarkdown } from './markdown';
 
 declare const __GAUNTLET_ICON__: string;
@@ -211,11 +213,18 @@ let dispatchBranch = 'main';
 let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
+let bossMode = false;
+let activeVisualizer: TelemetryVisualizer = galaga;
 
 try {
   const savedMode = window.localStorage.getItem('shield_view_mode');
   if (savedMode === 'mobile' || savedMode === 'desktop' || savedMode === 'auto') {
     viewModeOverride = savedMode;
+  }
+  const savedBoss = window.localStorage.getItem('shield_boss_mode');
+  if (savedBoss === '1' || savedBoss === 'true') {
+    bossMode = true;
+    activeVisualizer = topology;
   }
 } catch {
   // Ignore storage restrictions in sandboxed iframes
@@ -341,12 +350,60 @@ function renderProjectCostStrip(costByProject: ProjectCostSummary[] | undefined,
   `;
 }
 
+const DOC_SVG = `<svg class="artifact-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
+
+function renderArtifactIcon(): string {
+  if (bossMode) return DOC_SVG;
+  return __GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="Artifacts" />` : '✦';
+}
+
+function renderCorpRoleSvg(role: EntityRole): string {
+  if (role === 'swarm') {
+    return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/><circle cx="12" cy="12" r="3" fill="#c084fc" stroke="none"/></svg>`;
+  }
+  if (role === 'subagent') {
+    return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><circle cx="19" cy="5" r="2"/><line x1="14.8" y1="9.2" x2="17.5" y2="6.5"/></svg>`;
+  }
+  return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="#38bdf8" stroke="none"/></svg>`;
+}
+
+function renderRoleBadgeIcon(role: EntityRole, subagentType = ''): string {
+  return bossMode ? renderCorpRoleSvg(role) : renderRoleMiniSvg(role, subagentType);
+}
+
+function renderEmblem(mobile = false): string {
+  const cls = mobile ? 'emblem m-emblem' : 'emblem';
+  if (bossMode) {
+    return `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <rect x="6" y="6" width="52" height="52" rx="14" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
+      <circle cx="32" cy="24" r="5" fill="#38bdf8"/>
+      <circle cx="20" cy="42" r="4" fill="#10b981"/>
+      <circle cx="44" cy="42" r="4" fill="#818cf8"/>
+      <line x1="32" y1="29" x2="22" y2="39" stroke="#38bdf8" stroke-width="2"/>
+      <line x1="32" y1="29" x2="42" y2="39" stroke="#38bdf8" stroke-width="2"/>
+      <line x1="24" y1="42" x2="40" y2="42" stroke="rgba(148,163,184,0.45)" stroke-width="1.5"/>
+    </svg>`;
+  }
+  return `<svg class="${cls}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+    <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
+    <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
+    <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
+  </svg>`;
+}
+
 function renderRadar(mobile = false): string {
   const h = mobile ? 192 : 260;
+  const caption = bossMode ? 'Boss Mode Enabled' : 'That man is playing Galaga!';
   return `
     <div class="radar-card ${mobile ? 'm-galaga-card' : ''}">
-      <canvas class="galaga-canvas" id="galagaCanvas" width="360" height="${h}" aria-label="That man is playing Galaga!"></canvas>
-      <div class="radar-caption">That man is playing Galaga!</div>
+      <canvas class="galaga-canvas ${bossMode ? 'topo-canvas' : ''}" id="galagaCanvas" width="360" height="${h}" aria-label="${esc(caption)}"></canvas>
+      <div class="radar-caption-row">
+        <span class="radar-caption">${esc(caption)}</span>
+        <button class="boss-toggle ${bossMode ? 'on' : ''}" id="bossModeToggle" role="switch" aria-checked="${bossMode ? 'true' : 'false'}" title="${bossMode ? 'Disable Boss Mode (return to Galaga)' : 'Enable Boss Mode (Corporate Topology View)'}">
+          <span class="boss-toggle-knob"></span>
+        </button>
+      </div>
     </div>
   `;
 }
@@ -440,7 +497,7 @@ function renderStateBadge(agent: AgentInfo, mobile = false): string {
   if (agent.state === 'ACTIVE') {
     const role = resolveEntityRole(agent);
     const roleLabel = role === 'swarm' ? 'SWARM' : role === 'subagent' ? 'SUB-AGENT' : 'AGENT';
-    const miniSvg = renderRoleMiniSvg(role, agent.subagentType || '');
+    const miniSvg = renderRoleBadgeIcon(role, agent.subagentType || '');
     return `
       <div class="state-badge${mCls} ACTIVE compound" title="${esc(roleLabel)} · Active">
         <span class="sb-role role-${esc(role)}">${miniSvg}<span>${roleLabel}</span></span>
@@ -566,7 +623,7 @@ function renderCard(agent: AgentInfo): string {
         <span>#${esc(agent.shortId)} · ${agent.stepCount}s · ${formatAge(agent.ageSeconds)}</span>
         <div class="card-actions">
           <button class="artifact-btn" data-open-artifacts="${esc(agent.id)}" title="View Artifacts (${agent.artifactCount || 0})">
-            ${__GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="Artifacts" />` : '✦'}
+            ${renderArtifactIcon()}
             <span>${agent.artifactCount || 0}</span>
           </button>
           ${repoBtn}
@@ -586,6 +643,7 @@ function render(): void {
 
   const mobile = isMobileMode();
   document.body.classList.toggle('mobile-mode', mobile);
+  document.body.classList.toggle('boss-mode', bossMode);
 
   if (!currentData) {
     root.innerHTML = `<div class="shell"><div class="empty">Initializing S.H.I.E.L.D. telemetry link…</div></div>`;
@@ -718,14 +776,9 @@ function render(): void {
       <div class="shell m-shell">
         <header class="m-topbar">
           <div class="brand">
-            <svg class="emblem m-emblem" viewBox="0 0 64 64" fill="none">
-              <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
-              <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
-              <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
-              <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
-            </svg>
+            ${renderEmblem(true)}
             <div class="brand-title m-title">
-              <span>S.H.I.E.L.D.</span>
+              <span>${bossMode ? 'Control Plane' : 'S.H.I.E.L.D.'}</span>
               <span class="dot ${autoRefresh ? 'pulse c-active' : 'c-idle'}" title="${autoRefresh ? 'Live' : 'Paused'}"></span>
             </div>
           </div>
@@ -795,7 +848,7 @@ function render(): void {
           ${items.map((it) => {
             const isActive = selectedFilter === st && selectedRoleFilter === it.role;
             return `<button class="stat-role-pill role-${it.key} ${it.count === 0 ? 'zero' : ''} ${isActive ? 'active' : ''}" data-kpi-state="${st}" data-kpi-role="${it.role}" title="${esc(it.label)} (${st})">
-              ${renderRoleMiniSvg(it.key)}
+              ${renderRoleBadgeIcon(it.key)}
               <span>${it.count}</span>
             </button>`;
           }).join('')}
@@ -807,18 +860,13 @@ function render(): void {
       <div class="shell">
         <header class="topbar">
           <div class="brand">
-            <svg class="emblem" viewBox="0 0 64 64" fill="none">
-              <circle cx="32" cy="32" r="29" stroke="#38bdf8" stroke-width="2.5" fill="rgba(56,189,248,0.10)"/>
-              <circle cx="32" cy="32" r="22" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4 3"/>
-              <path d="M32 14 L46 24 L42 44 L32 51 L22 44 L18 24 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="2"/>
-              <path d="M32 20 L38 30 L32 42 L26 30 Z" fill="#38bdf8"/>
-            </svg>
+            ${renderEmblem(false)}
             <div>
               <div class="brand-title">
-                <span>S.H.I.E.L.D.</span>
+                <span>${bossMode ? 'Agent Control Plane' : 'S.H.I.E.L.D.'}</span>
                 <span class="live-pill"><span class="dot pulse"></span>${autoRefresh ? 'LIVE' : 'PAUSED'}</span>
               </div>
-              <div class="brand-sub">Sometimes Humans Ignore Events, Logs &amp; Diagnostics</div>
+              <div class="brand-sub">${bossMode ? 'Live Telemetry &amp; Operations Monitor' : 'Sometimes Humans Ignore Events, Logs &amp; Diagnostics'}</div>
             </div>
           </div>
           <div class="controls">
@@ -898,26 +946,41 @@ function render(): void {
     `;
   }
 
-  galaga.updateAgents(
-    agents.map((a) => ({
-      id: a.id,
-      project: a.project,
-      state: a.state,
-      task: a.task,
-      entityRole: resolveEntityRole(a),
-      subagentType: a.subagentType || '',
-      isSwarm: Boolean(a.isSwarm),
-      leadModel: formatModelLabel(a.leadModel || a.model) || a.model,
-      swarmWorkerCount: a.swarmWorkerCount || 0,
-      subagents: normalizeSubagents(a.subagents),
-    })),
-  );
-  const galagaCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
-  if (galagaCanvas) {
-    galaga.mount(galagaCanvas);
+  const vizAgents = agents.map((a) => ({
+    id: a.id,
+    project: a.project,
+    state: a.state,
+    task: a.task,
+    entityRole: resolveEntityRole(a),
+    subagentType: a.subagentType || '',
+    isSwarm: Boolean(a.isSwarm),
+    leadModel: formatModelLabel(a.leadModel || a.model) || a.model,
+    swarmWorkerCount: a.swarmWorkerCount || 0,
+    subagents: normalizeSubagents(a.subagents),
+  }));
+  activeVisualizer = bossMode ? topology : galaga;
+  activeVisualizer.updateAgents(vizAgents);
+  const vizCanvas = document.getElementById('galagaCanvas') as HTMLCanvasElement | null;
+  if (vizCanvas) {
+    activeVisualizer.mount(vizCanvas, (selectedId) => {
+      drawerTab = 'feed';
+      void openFollow(selectedId, false);
+    });
   } else {
-    galaga.stop();
+    activeVisualizer.stop();
   }
+
+  document.getElementById('bossModeToggle')?.addEventListener('click', () => {
+    activeVisualizer.destroy();
+    bossMode = !bossMode;
+    activeVisualizer = bossMode ? topology : galaga;
+    try {
+      window.localStorage.setItem('shield_boss_mode', bossMode ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    render();
+  });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
   document.getElementById('toggleAuto')?.addEventListener('click', () => {
@@ -1616,7 +1679,7 @@ function renderDrawer(mobile = false): string {
     ? artifacts.map((art) => `
         <div class="artifact-row" data-artifact-path="${esc(art.path)}" title="Click to open ${esc(art.name)}">
           <div style="display:flex;align-items:center;gap:8px;min-width:0">
-            ${__GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="" />` : '✦'}
+            ${renderArtifactIcon()}
             <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(art.name)}</span>
           </div>
           <span class="timestamp">${(art.size / 1024).toFixed(1)} KB ↗</span>
@@ -1688,7 +1751,7 @@ function renderDrawer(mobile = false): string {
         <div class="drawer-actions">
           <button class="btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Live Feed</button>
           <button class="artifact-btn" id="drawerTabArtifacts">
-            ${__GAUNTLET_ICON__ ? `<img class="artifact-icon" src="${__GAUNTLET_ICON__}" alt="" />` : '✦'}
+            ${renderArtifactIcon()}
             <span>Artifacts (${artifacts.length})</span>
           </button>
           ${isForgejo ? `<button class="btn forgejo-btn ${drawerTab === 'forgejo' ? 'active' : ''}" id="drawerTabForgejo">${__FORGEJO_LOGO__ || ''} Forgejo</button>` : ''}
@@ -1945,9 +2008,9 @@ window.addEventListener('resize', () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    galaga.stop();
+    activeVisualizer.stop();
   } else {
-    galaga.start();
+    activeVisualizer.start();
     if (autoRefresh) {
       void refreshNow();
     }
