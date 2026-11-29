@@ -13,7 +13,7 @@
   - **Mode:** Data-driven (reflects live agent telemetry).
   - **Interactivity:** Passive loop only (not playable).
   - **Caption:** `"That man is playing Galaga!"`
-  - **Mobile Mode:** Desktop only — omitted in Mobile mode (`if (mobile)`), matching the current radar. The animation loop must pause/stop (`cancelAnimationFrame`) whenever the UI enters Mobile mode or the tab is hidden (`document.hidden`) to avoid unnecessary CPU/battery use.
+  - **Mobile Mode:** *(Superseded by Idea 08 — originally Desktop-only, now promoted to a full-width hero viewport in Mobile mode!)* The animation loop must still pause/stop (`cancelAnimationFrame`) whenever the tab is hidden (`document.hidden`) to avoid unnecessary CPU/battery use.
 
 ### Data-Driven Concept
 Each tracked agent (up to 18, matching the current radar cap) is represented as an alien ship in the Galaga formation, and live system activity drives the loop's pace:
@@ -217,6 +217,70 @@ Antigravity MCP Apps do not currently expose a native host API to switch the act
 
 ### Open Questions
 - [ ] Does this unified **Desktop (Left-click Drawer + Right-click Menu + Hotkeys) + Mobile (Tap Drawer + `⋯`/Long-press Bottom Sheet + Prev/Next)** model feel right to lock **Idea 06**?
+
+---
+
+## Idea 08: Expanded Galaga Hero Viewport — Desktop 2× Wide Layout & Mobile Full-Width Main Show
+
+- **Status:** Ready for Implementation
+- **Target Components:**
+  - Overview, Mobile shell & project cost markup: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L323-L338) & Mobile/Desktop branches
+  - Overview grid, `.galaga-canvas`, `.stats-grid`, `.project-cost-strip`, `.m-galaga-card` CSS: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html#L167-L272) & [L1533-L1580](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+  - Responsive Galaga canvas engine: `ui/src/galaga.ts`
+- **Locked Decisions:**
+  - **Desktop Aspect Ratio:** Wide arcade (`~360×260px`, fitting cleanly in `minmax(360px, 420px)` left column).
+  - **Sprite Scale:** Scale sprites up (`~1.5×` / integer-friendly pixel scale) for bold, chunky retro pixels on the larger stage.
+  - **Mobile Layout:** Full-width (`100%`) balanced hero (`~180–200px` tall) right below `.m-topbar` so Galaga is the main show while keeping `.m-pills` and the first card visible below.
+
+### Concept
+Galaga has become feature-rich enough to be the visual centerpiece on **both Desktop and Mobile**:
+- **Desktop:** Double Galaga's space on the left of `.overview` and stack the **4 Agent KPIs (2×2)** + **Estimated Spend by Project** in the right column to balance height with zero dead space.
+- **Mobile (Supersedes Idea 01's Desktop-only rule):** Promote Galaga to the **main show** — a **full-width hero viewport** right below `.m-topbar` (above `.m-pills` and `.m-search`).
+
+### Proposed Layout Architecture
+**Desktop:**
+```
+┌───────────────────────────┐  ┌───────────────┐ ┌───────────────┐
+│                           │  │ Active Agents │ │ Standby       │
+│                           │  └───────────────┘ └───────────────┘
+│      GALAGA VIEWPORT      │  ┌───────────────┐ ┌───────────────┐
+│     (~2x expanded area)   │  │ Idle          │ │ Error         │
+│                           │  └───────────────┘ └───────────────┘
+│                           │  ┌─────────────────────────────────┐
+│ "That man is playing..."  │  │ EST. SPEND ($X.XX)              │
+└───────────────────────────┘  │ [proj-a $0.12] [proj-b $0.04] … │
+                               └─────────────────────────────────┘
+```
+
+**Mobile:**
+```
+┌─────────────────────────────────┐
+│ S.H.I.E.L.D.        🔔  ↻  🖥  │  (.m-topbar)
+├─────────────────────────────────┤
+│ ┌─────────────────────────────┐ │
+│ │   FULL-WIDTH GALAGA STAGE   │ │  (100% width, ~180–220px tall)
+│ │  "That man is playing..."   │ │
+│ └─────────────────────────────┘ │
+│ [All] [Active] [Standby] [Err]  │  (.m-pills)
+│ [ Find conversation…          ] │  (.m-search)
+│ [ Conversation Cards...       ] │  (.m-list)
+└─────────────────────────────────┘
+```
+
+### Implementation Plan
+1. **Desktop `.overview` & Right Column (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Change `.overview` from `grid-template-columns: 220px 1fr` to `grid-template-columns: minmax(340px, 420px) 1fr` (stacking to `1fr` below `960px`).
+   - Expand Desktop `.galaga-canvas` from `156×156px` to **~2× size** (e.g., `312×312px` square or `360×260px` wide arcade — TBD).
+   - Wrap `.stats-grid` and `.project-cost-strip` inside `.overview-right` (`display: flex; flex-direction: column; gap: 12px;`).
+   - Switch `.stats-grid` to a compact **2×2 grid** (`repeat(2, minmax(0, 1fr))`) with tighter padding so all 4 KPIs sit in the upper half.
+   - Move `renderProjectCostStrip(...)` inside `.overview-right` right beneath `.stats-grid`, styled as a matching `--bg-1` card (`border-radius: 14px`) aligned cleanly with the bottom of the Galaga card.
+2. **Mobile Full-Width Galaga Hero (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Render `.radar-card.m-galaga-card` inside the `if (mobile)` branch right below `.m-topbar` (and any alert banners), above `.m-pills`.
+   - Set `.m-galaga-card` to `width: 100%; padding: 8px;` with `.galaga-canvas` filling `width: 100%` and a balanced mobile height (`~180–210px` or `aspect-ratio: 16 / 9`) so the full-width stage pops without pushing the pills/first card completely off-screen.
+   - Preserve decoupled canvas lifecycle across polls and pause animation when `document.hidden` (battery-friendly on phones).
+3. **Responsive Galaga Engine (`ui/src/galaga.ts`):**
+   - Replace hardcoded `156×156` dimensions with dynamic sizing (`resize(width, height)` via `ResizeObserver` or explicit logical dimensions matching the container aspect ratio so pixels stay crisp and unstretched across both Desktop 2× and Mobile full-width).
+   - Scale sprites up (`~1.5×`) and scale formation spacing, dive curves, starfield count, and fighter patrol range proportionally to the active canvas width/height.
 
 ---
 
