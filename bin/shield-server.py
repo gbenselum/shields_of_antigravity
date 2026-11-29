@@ -1158,6 +1158,114 @@ def _load_conversation_names() -> Dict[str, str]:
     return names
 
 
+_PRICING_TABLE_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _load_pricing_table() -> Dict[str, Any]:
+    global _PRICING_TABLE_CACHE
+    if _PRICING_TABLE_CACHE is not None:
+        return _PRICING_TABLE_CACHE
+    pricing_path = PLUGIN_ROOT / "config" / "pricing.json"
+    if pricing_path.is_file():
+        try:
+            data = json.loads(pricing_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(data, dict) and isinstance(data.get("models"), dict):
+                _PRICING_TABLE_CACHE = data["models"]
+                return _PRICING_TABLE_CACHE
+        except Exception as exc:
+            logger.debug("Could not load config/pricing.json: %s", exc)
+    _PRICING_TABLE_CACHE = {}
+    return _PRICING_TABLE_CACHE
+
+
+def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
+    """Match an Antigravity Gemini model ID to a Google AI Studio pricing entry.
+    Returns None for non-Gemini or unrecognized models (UI displays N/A).
+    """
+    m = (model_id or "").strip().lower()
+    if m.startswith("models/"):
+        m = m[len("models/"):]
+    if not m or "gemini" not in m:
+        return None
+    models = _load_pricing_table()
+    if m in models:
+        return models[m]
+    if "gemini-2.5-flash-lite" in m or "2.5-flash-lite" in m:
+        return models.get("gemini-2.5-flash-lite")
+    if "gemini-2.5-flash" in m:
+        return models.get("gemini-2.5-flash")
+    if "gemini-2.5-pro" in m:
+        return models.get("gemini-2.5-pro")
+    if "gemini-2.0-flash-lite" in m:
+        return models.get("gemini-2.0-flash-lite")
+    if "gemini-2.0-flash" in m:
+        return models.get("gemini-2.0-flash")
+    if "gemini-3" in m:
+        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
+    if "gemini-4" in m:
+        if "flash" in m or "hydrogen" in m or "lite" in m:
+            return models.get("gemini-4-flash")
+        return models.get("gemini-4-pro")
+    return None
+
+
+def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -> Dict[str, Any]:
+    """Compute per-entry estimated cost in USD using Google AI Studio Gemini rates."""
+    if not usage_entries:
+        return {
+            "totalUsd": 0.0,
+            "inputUsd": 0.0,
+            "outputUsd": 0.0,
+            "cachedUsd": 0.0,
+            "cacheSavingsUsd": 0.0,
+            "pricingMatched": False,
+            "rateLabel": "",
+        }
+
+    in_usd = 0.0
+    out_usd = 0.0
+    cache_usd = 0.0
+    savings_usd = 0.0
+    matched_any = False
+    unmatched_any = False
+    rate_label = ""
+
+    for model_id, in_tok, out_tok, cache_tok in usage_entries:
+        rate = _match_gemini_pricing(model_id)
+        if not rate:
+            unmatched_any = True
+            continue
+        matched_any = True
+        if rate.get("label"):
+            rate_label = str(rate["label"])
+
+        prompt_total = in_tok + cache_tok
+        threshold = int(rate.get("long_context_threshold") or 0)
+        use_long = threshold > 0 and prompt_total > threshold
+
+        in_rate = float(rate["long_input_per_1m"] if use_long and "long_input_per_1m" in rate else rate["input_per_1m"])
+        out_rate = float(rate["long_output_per_1m"] if use_long and "long_output_per_1m" in rate else rate["output_per_1m"])
+        c_rate = float(rate["long_cached_per_1m"] if use_long and "long_cached_per_1m" in rate else rate.get("cached_per_1m", in_rate * 0.25))
+
+        in_usd += (in_tok / 1_000_000.0) * in_rate
+        out_usd += (out_tok / 1_000_000.0) * out_rate
+        cache_usd += (cache_tok / 1_000_000.0) * c_rate
+        if cache_tok > 0 and in_rate > c_rate:
+            savings_usd += (cache_tok / 1_000_000.0) * (in_rate - c_rate)
+
+    pricing_matched = matched_any and not unmatched_any
+    total_usd = in_usd + out_usd + cache_usd
+    return {
+        "totalUsd": round(total_usd, 6),
+        "inputUsd": round(in_usd, 6),
+        "outputUsd": round(out_usd, 6),
+        "cachedUsd": round(cache_usd, 6),
+        "cacheSavingsUsd": round(savings_usd, 6),
+        "pricingMatched": pricing_matched,
+        "rateLabel": rate_label,
+    }
+
+
 _TRANSCRIPT_META_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 
 
@@ -1534,6 +1642,7 @@ def _inspect_conversation(
         "artifacts": artifacts[:20],
         "artifactCount": len(artifacts),
         "tokens": final_tokens,
+        "cost": _compute_conversation_cost(full_meta.get("usageEntries") or []),
         "ageSeconds": round(age_seconds, 1),
         "updatedAt": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
     }
@@ -1583,12 +1692,41 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
                 logger.exception(msg)
                 errors.append(msg)
 
+    proj_costs: Dict[str, Dict[str, Any]] = {}
+    for a in agents:
+        proj = str(a.get("project") or "Global / Unassigned")
+        c = a.get("cost") or {}
+        bucket = proj_costs.setdefault(
+            proj,
+            {"project": proj, "totalUsd": 0.0, "conversationCount": 0, "hasUnmatched": False},
+        )
+        bucket["conversationCount"] += 1
+        if c.get("pricingMatched"):
+            bucket["totalUsd"] += float(c.get("totalUsd") or 0.0)
+        else:
+            bucket["hasUnmatched"] = True
+
+    cost_by_project = sorted(
+        (
+            {
+                "project": v["project"],
+                "totalUsd": round(v["totalUsd"], 4),
+                "conversationCount": v["conversationCount"],
+                "hasUnmatched": v["hasUnmatched"],
+            }
+            for v in proj_costs.values()
+        ),
+        key=lambda x: (-x["totalUsd"], -x["conversationCount"], x["project"].lower()),
+    )
+
     summary = {
         "total": len(agents),
         "active": sum(1 for a in agents if a["state"] == "ACTIVE"),
         "standby": sum(1 for a in agents if a["state"] == "STANDBY"),
         "idle": sum(1 for a in agents if a["state"] == "IDLE"),
         "error": sum(1 for a in agents if a["state"] == "ERROR"),
+        "totalCostUsd": round(sum(p["totalUsd"] for p in cost_by_project), 4),
+        "costByProject": cost_by_project,
     }
 
     if state_filter == "active":

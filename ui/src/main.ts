@@ -65,6 +65,23 @@ interface SubagentInfo {
   model?: string;
 }
 
+interface CostInfo {
+  totalUsd: number;
+  inputUsd: number;
+  outputUsd: number;
+  cachedUsd: number;
+  cacheSavingsUsd: number;
+  pricingMatched: boolean;
+  rateLabel?: string;
+}
+
+interface ProjectCostSummary {
+  project: string;
+  totalUsd: number;
+  conversationCount: number;
+  hasUnmatched?: boolean;
+}
+
 interface AgentInfo {
   id: string;
   shortId: string;
@@ -90,6 +107,7 @@ interface AgentInfo {
   artifacts?: ArtifactItem[];
   artifactCount?: number;
   tokens: { input: number; output: number; cached?: number };
+  cost?: CostInfo;
   ageSeconds: number;
   updatedAt: string;
 }
@@ -105,6 +123,8 @@ interface TelemetryPayload {
     standby: number;
     idle: number;
     error: number;
+    totalCostUsd?: number;
+    costByProject?: ProjectCostSummary[];
   };
   forgejo?: {
     configured: boolean;
@@ -129,6 +149,7 @@ interface FeedEvent {
 
 let currentData: TelemetryPayload | null = null;
 let selectedFilter: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR' = 'ALL';
+let selectedProjectFilter = '';
 let searchQuery = '';
 let autoRefresh = true;
 let isRefreshing = false;
@@ -203,6 +224,78 @@ function formatTokens(n: number | undefined): string {
   if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
   if (val >= 1_000) return `${(val / 1_000).toFixed(1)}k`;
   return String(val);
+}
+
+function formatUsd(usd: number | undefined): string {
+  const v = Number(usd || 0);
+  if (v <= 0) return '$0.00';
+  if (v < 0.005) return '<$0.01';
+  if (v < 1) return `~$${v.toFixed(2)}`;
+  return `~$${v.toFixed(2)}`;
+}
+
+function renderTokenMeter(agent: AgentInfo, detailed = false): string {
+  const tin = Number(agent.tokens?.input || 0);
+  const tout = Number(agent.tokens?.output || 0);
+  const tcache = Number(agent.tokens?.cached || 0);
+  const total = tin + tout + tcache;
+  const denom = Math.max(1, total);
+  const pIn = Math.round((tin / denom) * 1000) / 10;
+  const pOut = Math.round((tout / denom) * 1000) / 10;
+  const pCache = Math.max(0, Math.round((100 - pIn - pOut) * 10) / 10);
+  const cacheHitPct = tin + tcache > 0 ? Math.round((tcache / (tin + tcache)) * 100) : 0;
+
+  const cost = agent.cost;
+  const matched = Boolean(cost?.pricingMatched);
+  const costText = matched ? formatUsd(cost?.totalUsd) : 'N/A';
+  const costTooltip = matched
+    ? `Estimated Google AI Studio cost (${cost?.rateLabel || agent.model}): In $${(cost?.inputUsd || 0).toFixed(4)} · Out $${(cost?.outputUsd || 0).toFixed(4)} · Cached $${(cost?.cachedUsd || 0).toFixed(4)}${(cost?.cacheSavingsUsd || 0) > 0.0001 ? ` (Saved $${(cost?.cacheSavingsUsd || 0).toFixed(4)} via cache)` : ''}`
+    : `No matched Google AI Studio (Gemini) rate for model: ${agent.model || 'unknown'}`;
+
+  return `
+    <div class="token-meter" title="${esc(costTooltip)}">
+      <div class="token-meter-head">
+        <span class="token-meter-total">
+          <span>${formatTokens(total)} tok</span>
+          ${cacheHitPct > 0 ? `<span class="cache-hit-tag">${cacheHitPct}% cache</span>` : ''}
+        </span>
+        <span class="cost-pill ${matched ? '' : 'na'}">${esc(costText)}</span>
+      </div>
+      <div class="token-bar" aria-hidden="true">
+        ${total > 0 ? `<div class="token-seg-in" style="width:${pIn}%"></div><div class="token-seg-out" style="width:${pOut}%"></div><div class="token-seg-cached" style="width:${pCache}%"></div>` : ''}
+      </div>
+      <div class="token-meter-vals">
+        <div class="tm-cell" title="Input: ${tin.toLocaleString()}"><span class="tm-lbl">In</span><span class="tm-val in">${formatTokens(tin)}</span></div>
+        <div class="tm-cell" title="Output: ${tout.toLocaleString()}"><span class="tm-lbl">Out</span><span class="tm-val out">${formatTokens(tout)}</span></div>
+        <div class="tm-cell" title="Cached: ${tcache.toLocaleString()}"><span class="tm-lbl">Cache</span><span class="tm-val cached">${formatTokens(tcache)}</span></div>
+      </div>
+      ${detailed && matched && cost ? `
+        <div class="cost-breakdown-row">
+          <span>In $${cost.inputUsd.toFixed(4)}</span>
+          <span>Out $${cost.outputUsd.toFixed(4)}</span>
+          <span>Cache $${cost.cachedUsd.toFixed(4)}</span>
+          ${cost.cacheSavingsUsd > 0.0001 ? `<span style="color:var(--active)">Saved $${cost.cacheSavingsUsd.toFixed(4)}</span>` : ''}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderProjectCostStrip(costByProject: ProjectCostSummary[] | undefined, totalCostUsd: number | undefined): string {
+  if (!costByProject || costByProject.length === 0) return '';
+  const visible = costByProject.slice(0, 8);
+  return `
+    <section class="project-cost-strip" aria-label="Estimated cost by project">
+      <span class="project-cost-label">EST. SPEND (${formatUsd(totalCostUsd)})</span>
+      ${visible.map((p) => `
+        <button class="project-cost-pill ${selectedProjectFilter === p.project ? 'selected' : ''}" data-project-filter="${esc(p.project)}" title="${p.conversationCount} conversation(s)${p.hasUnmatched ? ' · includes N/A models' : ''}">
+          <span>◈ ${esc(p.project)}</span>
+          <span class="project-cost-usd">${p.totalUsd > 0 ? formatUsd(p.totalUsd) : (p.hasUnmatched ? 'N/A' : '$0.00')}</span>
+        </button>
+      `).join('')}
+      ${selectedProjectFilter ? `<button class="btn" style="padding:3px 8px;font-size:10px" id="clearProjectFilterBtn">Clear Project</button>` : ''}
+    </section>
+  `;
 }
 
 function renderRadar(): string {
@@ -321,6 +414,7 @@ function renderMobileCard(agent: AgentInfo): string {
       ${renderAgentAndSkillBadges(agent, true)}
       <div class="m-card-meta">
         <span class="m-project">◈ ${esc(agent.project)}</span>
+        ${agent.cost?.pricingMatched ? `<span class="m-cost-pill">${esc(formatUsd(agent.cost.totalUsd))}</span>` : ''}
         ${fjBadges}
         <span class="m-chevron" aria-hidden="true">›</span>
       </div>
@@ -397,20 +491,7 @@ function renderCard(agent: AgentInfo): string {
 
       ${renderSteps(agent.steps)}
 
-      <div class="token-row">
-        <div class="tok" title="Input tokens: ${(agent.tokens?.input || 0).toLocaleString()}">
-          <span class="tok-label">In</span>
-          <span class="tok-val in">${formatTokens(agent.tokens?.input)}</span>
-        </div>
-        <div class="tok" title="Output tokens: ${(agent.tokens?.output || 0).toLocaleString()}">
-          <span class="tok-label">Out</span>
-          <span class="tok-val out">${formatTokens(agent.tokens?.output)}</span>
-        </div>
-        <div class="tok" title="Cached tokens: ${(agent.tokens?.cached || 0).toLocaleString()}">
-          <span class="tok-label">Cached</span>
-          <span class="tok-val cached">${formatTokens(agent.tokens?.cached)}</span>
-        </div>
-      </div>
+      ${renderTokenMeter(agent, false)}
 
       ${toolChip ? `<div class="chips">${toolChip}</div>` : ''}
 
@@ -448,6 +529,7 @@ function render(): void {
   const q = searchQuery.trim().toLowerCase();
   const filtered = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
+    if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
     if (!q) return true;
     const subText = normalizeSubagents(a.subagents)
       .map((s) => `${s.type} ${s.role} ${s.model || ''}`)
@@ -647,6 +729,8 @@ function render(): void {
             </div>
           </div>
         </section>
+
+        ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
 
         <section class="toolbar">
           <div class="tabs">
@@ -902,6 +986,19 @@ function render(): void {
       render();
     });
   });
+
+  document.querySelectorAll('[data-project-filter]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const proj = el.getAttribute('data-project-filter') || '';
+      selectedProjectFilter = selectedProjectFilter === proj ? '' : proj;
+      render();
+    });
+  });
+
+  document.getElementById('clearProjectFilterBtn')?.addEventListener('click', () => {
+    selectedProjectFilter = '';
+    render();
+  });
 }
 
 function renderForgejoDrawerTab(agent: AgentInfo): string {
@@ -1082,10 +1179,8 @@ function renderDrawer(mobile = false): string {
             <span>Artifacts (${artifacts.length})</span>
           </button>
           ${isForgejo ? `<button class="btn forgejo-btn ${drawerTab === 'forgejo' ? 'active' : ''}" id="drawerTabForgejo">${__FORGEJO_LOGO__ || ''} Forgejo</button>` : ''}
-          <span class="chip">IN ${formatTokens(agent.tokens?.input)}</span>
-          <span class="chip">OUT ${formatTokens(agent.tokens?.output)}</span>
-          <span class="chip">CACHED ${formatTokens(agent.tokens?.cached)}</span>
         </div>
+        ${renderTokenMeter(agent, true)}
         ${bodyHtml}
         <form class="reply-form" id="replyForm">
           <input class="reply-input" id="replyInput" type="text" placeholder="Send instruction directly to this agent…" value="${esc(replyDraft)}" ${isSending ? 'disabled' : ''} />

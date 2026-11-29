@@ -306,23 +306,25 @@
     }
 
     .agent-card {
-      background: var(--bg-1);
-      border: 1px solid var(--border-1);
+      background: linear-gradient(180deg, rgba(19, 29, 51, 0.56), rgba(13, 20, 36, 0.96));
+      border: 1px solid rgba(148, 163, 184, 0.18);
       border-radius: 14px;
-      padding: 16px;
+      padding: 15px 16px 14px 18px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
       position: relative;
       overflow: hidden;
       cursor: pointer;
       user-select: none;
-      transition: border-color 0.15s, transform 0.15s;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+      transition: border-color 0.16s, transform 0.16s, box-shadow 0.16s;
     }
 
     .agent-card:hover {
-      border-color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.52);
       transform: translateY(-2px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(56, 189, 248, 0.12);
     }
 
     .agent-card::before {
@@ -1523,6 +1525,177 @@
       border-radius: 10px;
       background: var(--bg-2);
       border: 1px solid var(--border-1);
+    }
+
+    /* =====================================================================
+       Token Meter, Estimated Cost & Project Cost Rollup (Idea 03)
+       ===================================================================== */
+    .project-cost-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--bg-1);
+      border: 1px solid var(--border-1);
+    }
+
+    .project-cost-label {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin-right: 4px;
+    }
+
+    .project-cost-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-1);
+      background: var(--bg-2);
+      color: var(--text-1);
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+
+    .project-cost-pill:hover,
+    .project-cost-pill.selected {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--text-0);
+    }
+
+    .project-cost-usd {
+      color: var(--active);
+      font-weight: 800;
+    }
+
+    .token-meter {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: rgba(7, 11, 20, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+
+    .token-meter-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+
+    .token-meter-total {
+      color: var(--text-1);
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .cache-hit-tag {
+      color: #c4b5fd;
+      font-weight: 700;
+      background: rgba(167, 139, 250, 0.14);
+      border: 1px solid rgba(167, 139, 250, 0.28);
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 9px;
+    }
+
+    .cost-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 800;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.36);
+      color: var(--active);
+    }
+
+    .cost-pill.na {
+      background: var(--idle-bg);
+      border-color: var(--border-1);
+      color: var(--text-2);
+      font-weight: 700;
+    }
+
+    .token-bar {
+      display: flex;
+      height: 5px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(148, 163, 184, 0.14);
+      gap: 1px;
+    }
+
+    .token-seg-in { background: #38bdf8; }
+    .token-seg-out { background: #10b981; }
+    .token-seg-cached { background: #a78bfa; }
+
+    .token-meter-vals {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+
+    .tm-cell {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .tm-lbl {
+      color: var(--text-2);
+      text-transform: uppercase;
+      font-size: 9px;
+      letter-spacing: 0.06em;
+    }
+
+    .tm-val { font-weight: 700; }
+    .tm-val.in { color: #38bdf8; }
+    .tm-val.out { color: #10b981; }
+    .tm-val.cached { color: #a78bfa; }
+
+    .cost-breakdown-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-1);
+    }
+
+    .m-cost-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.34);
+      color: var(--active);
     }
   </style>
 </head>
