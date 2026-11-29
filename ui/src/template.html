@@ -1935,6 +1935,75 @@
       padding: 4px 8px;
       font-size: 11px;
     }
+
+    /* =====================================================================
+       KPI Card Role Breakdown Pills (Idea 14)
+       ===================================================================== */
+    .stat-main-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .stat-role-pills {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .stat-role-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-1);
+      background: var(--bg-2);
+      color: var(--text-0);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s, border-color 0.15s, background 0.15s, transform 0.12s;
+    }
+
+    .stat-role-pill.zero {
+      opacity: 0.35;
+    }
+
+    .stat-role-pill:hover {
+      opacity: 1;
+      transform: translateY(-1px);
+    }
+
+    .stat-role-pill.role-swarm:hover,
+    .stat-role-pill.role-swarm.active {
+      border-color: rgba(192, 132, 252, 0.7);
+      background: rgba(168, 85, 247, 0.22);
+      color: #c084fc;
+      opacity: 1;
+    }
+
+    .stat-role-pill.role-agent:hover,
+    .stat-role-pill.role-agent.active {
+      border-color: rgba(56, 189, 248, 0.7);
+      background: rgba(56, 189, 248, 0.18);
+      color: #38bdf8;
+      opacity: 1;
+    }
+
+    .stat-role-pill.role-subagent:hover,
+    .stat-role-pill.role-subagent.active {
+      border-color: rgba(129, 140, 248, 0.7);
+      background: rgba(129, 140, 248, 0.22);
+      color: #a5b4fc;
+      opacity: 1;
+    }
   </style>
 </head>
 <body>

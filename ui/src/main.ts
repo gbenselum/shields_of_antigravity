@@ -173,6 +173,7 @@ interface FeedEvent {
 
 let currentData: TelemetryPayload | null = null;
 let selectedFilter: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR' = 'ALL';
+let selectedRoleFilter: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT' = 'ALL';
 let selectedProjectFilter = '';
 let searchQuery = '';
 let autoRefresh = true;
@@ -595,6 +596,7 @@ function render(): void {
   const q = searchQuery.trim().toLowerCase();
   const filtered = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
+    if (selectedRoleFilter !== 'ALL' && resolveEntityRole(a).toUpperCase() !== selectedRoleFilter) return false;
     if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
     if (!q) return true;
     const subText = normalizeSubagents(a.subagents)
@@ -741,6 +743,39 @@ function render(): void {
       ${renderDrawer(true)}
     `;
   } else {
+    const roleCounts: Record<'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR', { swarm: number; agent: number; subagent: number }> = {
+      ACTIVE: { swarm: 0, agent: 0, subagent: 0 },
+      STANDBY: { swarm: 0, agent: 0, subagent: 0 },
+      IDLE: { swarm: 0, agent: 0, subagent: 0 },
+      ERROR: { swarm: 0, agent: 0, subagent: 0 },
+    };
+    for (const a of agents) {
+      const bucket = roleCounts[a.state];
+      if (bucket) {
+        bucket[resolveEntityRole(a)] += 1;
+      }
+    }
+
+    const renderStatRolePills = (st: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR'): string => {
+      const c = roleCounts[st];
+      const items: Array<{ role: 'SWARM' | 'AGENT' | 'SUBAGENT'; key: EntityRole; count: number; label: string }> = [
+        { role: 'SWARM', key: 'swarm', count: c.swarm, label: c.swarm === 1 ? '1 Swarm' : `${c.swarm} Swarms` },
+        { role: 'AGENT', key: 'agent', count: c.agent, label: c.agent === 1 ? '1 Agent' : `${c.agent} Agents` },
+        { role: 'SUBAGENT', key: 'subagent', count: c.subagent, label: c.subagent === 1 ? '1 Sub-Agent' : `${c.subagent} Sub-Agents` },
+      ];
+      return `
+        <div class="stat-role-pills">
+          ${items.map((it) => {
+            const isActive = selectedFilter === st && selectedRoleFilter === it.role;
+            return `<button class="stat-role-pill role-${it.key} ${it.count === 0 ? 'zero' : ''} ${isActive ? 'active' : ''}" data-kpi-state="${st}" data-kpi-role="${it.role}" title="${esc(it.label)} (${st})">
+              ${renderRoleMiniSvg(it.key)}
+              <span>${it.count}</span>
+            </button>`;
+          }).join('')}
+        </div>
+      `;
+    };
+
     root.innerHTML = `
       <div class="shell">
         <header class="topbar">
@@ -778,23 +813,31 @@ function render(): void {
             <div class="stats-grid">
               <div class="stat-card ${selectedFilter === 'ACTIVE' ? 'selected' : ''}" data-filter="ACTIVE">
                 <div class="stat-label"><span>Active Agents</span><span class="dot pulse c-active"></span></div>
-                <div class="stat-value c-active">${summary.active}</div>
-                <div class="stat-sub">Currently executing</div>
+                <div class="stat-main-row">
+                  <div class="stat-value c-active">${summary.active}</div>
+                  ${renderStatRolePills('ACTIVE')}
+                </div>
               </div>
               <div class="stat-card ${selectedFilter === 'STANDBY' ? 'selected' : ''}" data-filter="STANDBY">
                 <div class="stat-label"><span>Standby</span><span class="dot c-standby"></span></div>
-                <div class="stat-value c-standby">${summary.standby}</div>
-                <div class="stat-sub">Active within 15m</div>
+                <div class="stat-main-row">
+                  <div class="stat-value c-standby">${summary.standby}</div>
+                  ${renderStatRolePills('STANDBY')}
+                </div>
               </div>
               <div class="stat-card ${selectedFilter === 'IDLE' ? 'selected' : ''}" data-filter="IDLE">
                 <div class="stat-label"><span>Idle / Archive</span><span class="dot c-idle"></span></div>
-                <div class="stat-value c-idle">${summary.idle}</div>
-                <div class="stat-sub">Completed sessions</div>
+                <div class="stat-main-row">
+                  <div class="stat-value c-idle">${summary.idle}</div>
+                  ${renderStatRolePills('IDLE')}
+                </div>
               </div>
               <div class="stat-card ${selectedFilter === 'ERROR' ? 'selected' : ''}" data-filter="ERROR">
                 <div class="stat-label"><span>Alerts</span><span class="dot c-error"></span></div>
-                <div class="stat-value c-error">${summary.error}</div>
-                <div class="stat-sub">Needs attention</div>
+                <div class="stat-main-row">
+                  <div class="stat-value c-error">${summary.error}</div>
+                  ${renderStatRolePills('ERROR')}
+                </div>
               </div>
             </div>
             ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
@@ -1140,6 +1183,7 @@ function render(): void {
   document.querySelectorAll('[data-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       selectedFilter = (el.getAttribute('data-tab') as typeof selectedFilter) || 'ALL';
+      selectedRoleFilter = 'ALL';
       render();
     });
   });
@@ -1147,7 +1191,24 @@ function render(): void {
   document.querySelectorAll('[data-filter]').forEach((el) => {
     el.addEventListener('click', () => {
       const target = (el.getAttribute('data-filter') as typeof selectedFilter) || 'ALL';
-      selectedFilter = selectedFilter === target ? 'ALL' : target;
+      selectedFilter = selectedFilter === target && selectedRoleFilter === 'ALL' ? 'ALL' : target;
+      selectedRoleFilter = 'ALL';
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-kpi-state]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const st = (el.getAttribute('data-kpi-state') as typeof selectedFilter) || 'ALL';
+      const role = (el.getAttribute('data-kpi-role') as typeof selectedRoleFilter) || 'ALL';
+      if (selectedFilter === st && selectedRoleFilter === role) {
+        selectedFilter = 'ALL';
+        selectedRoleFilter = 'ALL';
+      } else {
+        selectedFilter = st;
+        selectedRoleFilter = role;
+      }
       render();
     });
   });
