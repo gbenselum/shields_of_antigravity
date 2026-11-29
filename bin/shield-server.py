@@ -1295,19 +1295,20 @@ def _parse_workspace_uris(raw: str) -> str:
     return ""
 
 
-def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str]]:
-    """Load conversation titles and workspace paths from Antigravity's local summaries DB and annotations."""
+def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str], Dict[str, Tuple[str, bool]]]:
+    """Load conversation titles, workspace paths, and live run status from Antigravity's local summaries DB and annotations."""
     names: Dict[str, str] = {}
     workspaces: Dict[str, str] = {}
+    run_states: Dict[str, Tuple[str, bool]] = {}
     db_path = APP_DATA_DIR / "conversation_summaries.db"
     if db_path.is_file():
         conn = None
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
             cur = conn.execute(
-                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+                "SELECT conversation_id, title, workspace_uris, status, not_fully_idle FROM conversation_summaries"
             )
-            for cid, title, ws_uris in cur.fetchall():
+            for cid, title, ws_uris, db_status, not_fully_idle in cur.fetchall():
                 if not cid:
                     continue
                 cid_str = str(cid)
@@ -1317,6 +1318,8 @@ def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str]]:
                     ws_path = _parse_workspace_uris(str(ws_uris))
                     if ws_path:
                         workspaces[cid_str] = ws_path
+                if db_status:
+                    run_states[cid_str] = (str(db_status).strip(), bool(not_fully_idle))
         except Exception as exc:
             logger.debug("Could not read conversation_summaries.db: %s", exc)
         finally:
@@ -1346,11 +1349,11 @@ def _load_conversation_metadata() -> Tuple[Dict[str, str], Dict[str, str]]:
                     pass
         except Exception as exc:
             logger.debug("Could not read annotations dir: %s", exc)
-    return names, workspaces
+    return names, workspaces, run_states
 
 
 def _load_conversation_names() -> Dict[str, str]:
-    names, _ = _load_conversation_metadata()
+    names, _, _ = _load_conversation_metadata()
     return names
 
 
@@ -1596,6 +1599,7 @@ def _inspect_conversation(
     now: float,
     conv_names: Optional[Dict[str, str]] = None,
     conv_workspaces: Optional[Dict[str, str]] = None,
+    conv_run_states: Optional[Dict[str, Tuple[str, bool]]] = None,
 ) -> Optional[Dict[str, Any]]:
     transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
     if not transcript.is_file():
@@ -1735,9 +1739,18 @@ def _inspect_conversation(
 
     age_seconds = max(0.0, now - mtime)
 
-    # Determine agent state accurately
+    # Determine agent state accurately (prefer Antigravity's authoritative DB run status)
+    db_run = (conv_run_states or {}).get(conv_id)
     if last_status == "ERROR":
         state = "ERROR"
+    elif db_run is not None:
+        db_status, db_not_fully_idle = db_run
+        if db_status == "CASCADE_RUN_STATUS_RUNNING" or db_not_fully_idle:
+            state = "ACTIVE"
+        elif db_status == "CASCADE_RUN_STATUS_IDLE":
+            state = "IDLE"
+        else:
+            state = "STANDBY" if age_seconds <= 900 else "IDLE"
     elif last_status not in ("DONE", "COMPLETED", "CANCELLED"):
         state = "ACTIVE"
     elif last_type == "PLANNER_RESPONSE" and not last_has_tool_calls:
@@ -1891,11 +1904,11 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
             logger.exception(msg)
             errors.append(msg)
 
-        conv_names, conv_workspaces = _load_conversation_metadata()
+        conv_names, conv_workspaces, conv_run_states = _load_conversation_metadata()
         candidates.sort(key=lambda x: x[0], reverse=True)
         for _, conv_dir in candidates[: max(limit, 50)]:
             try:
-                info = _inspect_conversation(conv_dir, now, conv_names, conv_workspaces)
+                info = _inspect_conversation(conv_dir, now, conv_names, conv_workspaces, conv_run_states)
                 if info:
                     agents.append(info)
             except Exception as exc:
