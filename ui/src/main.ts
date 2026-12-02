@@ -923,7 +923,7 @@ function render(): void {
         <main class="m-list">
           ${filtered.length > 0 ? filtered.map(renderMobileCard).join('') : `<div class="empty m-empty">No conversations match.</div>`}
         </main>
-        ${renderShowMore(data)}
+        ${renderShowMore(currentData)}
         ${renderNewConvModal()}
       </div>
       ${renderDrawer(true)}
@@ -1048,7 +1048,7 @@ function render(): void {
         <main class="grid">
           ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
         </main>
-        ${renderShowMore(data)}
+        ${renderShowMore(currentData)}
         ${renderNewConvModal()}
       </div>
       ${renderDrawer(false)}
