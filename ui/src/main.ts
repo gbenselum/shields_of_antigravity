@@ -139,6 +139,14 @@ interface AgentInfo {
   updatedAt: string;
 }
 
+interface ShieldPrefs {
+  viewMode?: 'auto' | 'mobile' | 'desktop';
+  bossMode?: boolean;
+  autoRefresh?: boolean;
+  defaultFilter?: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
+  defaultRoleFilter?: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT';
+}
+
 interface TelemetryPayload {
   timestamp: string;
   brainDir: string;
@@ -162,6 +170,12 @@ interface TelemetryPayload {
     unreadNotifications: number;
     notifications: ForgejoNotification[];
   };
+  githubStatus?: {
+    configured?: boolean;
+    error?: string;
+    statuses?: Record<string, unknown>;
+  };
+  prefs?: ShieldPrefs;
   agents: AgentInfo[];
 }
 
@@ -215,6 +229,31 @@ let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 let bossMode = false;
+let prefsHydrated = false;
+
+function hydratePrefs(prefs?: ShieldPrefs): void {
+  if (prefsHydrated || !prefs) return;
+  prefsHydrated = true;
+  if (prefs.viewMode === 'auto' || prefs.viewMode === 'mobile' || prefs.viewMode === 'desktop') {
+    viewModeOverride = prefs.viewMode;
+  }
+  if (typeof prefs.bossMode === 'boolean') {
+    bossMode = prefs.bossMode;
+  }
+  if (typeof prefs.autoRefresh === 'boolean') {
+    autoRefresh = prefs.autoRefresh;
+  }
+  if (prefs.defaultFilter && ['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'].includes(prefs.defaultFilter)) {
+    selectedFilter = prefs.defaultFilter;
+  }
+  if (prefs.defaultRoleFilter && ['ALL', 'SWARM', 'AGENT', 'SUBAGENT'].includes(prefs.defaultRoleFilter)) {
+    selectedRoleFilter = prefs.defaultRoleFilter;
+  }
+}
+
+function savePrefs(patch: Partial<ShieldPrefs>): void {
+  void app.callServerTool({ name: 'set_prefs', arguments: patch }).catch(() => {});
+}
 let activeVisualizer: TelemetryVisualizer = galaga;
 
 try {
@@ -984,12 +1023,14 @@ function render(): void {
     } catch {
       // ignore
     }
+    savePrefs({ bossMode });
     render();
   });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
   document.getElementById('toggleAuto')?.addEventListener('click', () => {
     autoRefresh = !autoRefresh;
+    savePrefs({ autoRefresh });
     setupPolling();
     render();
   });
@@ -997,6 +1038,7 @@ function render(): void {
   document.getElementById('toggleViewMode')?.addEventListener('click', () => {
     const next = mobile ? 'desktop' : 'mobile';
     viewModeOverride = next;
+    savePrefs({ viewMode: next });
     try {
       window.localStorage.setItem('shield_view_mode', next);
     } catch {
@@ -1964,6 +2006,7 @@ async function refreshNow(): Promise<void> {
       logClientError('refresh_agents', JSON.stringify(res.content));
     } else if (res?.structuredContent) {
       currentData = res.structuredContent as unknown as TelemetryPayload;
+      hydratePrefs(currentData.prefs);
     }
     if (followingAgentId) {
       const agent = currentData?.agents.find((a) => a.id === followingAgentId);
@@ -2030,6 +2073,7 @@ app.ontoolinput = () => {
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
     currentData = result.structuredContent as unknown as TelemetryPayload;
+    hydratePrefs(currentData.prefs);
     render();
   }
 };
