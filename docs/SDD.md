@@ -16,12 +16,17 @@
 | **08** | Expanded Galaga Hero Viewport | **Implemented** | `ResizeObserver`-driven responsive canvas, Desktop `2×` wide layout + 2×2 KPIs + Spend card, Mobile full-width hero |
 | **09** | Distinct Pixel Sprites (Swarm / Agent / Sub-Agent) | **Implemented** | Decoupled silhouette vs state color, 4 type-specific `7×6` sub-agent sprites, 3-tone arcade palette, `ERROR` alert halo |
 | **10** | Android Companion App & HTTP Bridge | *Parked* | Preserved options (PWA, Hybrid APK, Native Compose) for future exploration |
-| **11** | Paginated Conversation List | *Draft* | Top 20 + "Show More" button; pending clarifications |
+| **11** | Paginated Conversation List | **Implemented** | `+20` Show More pagination backed by `ConversationService` / `refresh_agents` |
 | **12** | Role-Aware Active Status Badge on Cards | **Implemented** | Two-tone split compound Active pills (`SWARM │ ACTIVE`, `AGENT │ ACTIVE`, `SUB-AGENT │ ACTIVE`) with mini pixel SVGs |
 | **13** | Composable Role Filter | **Implemented** | Segmented `All · Agent · Sub-Agent · Swarm` filter with live counts on Desktop & Mobile |
 | **14** | KPI Role Breakdown with Galaga Sprites | **Implemented** | Hero KPI count + 3 clickable mini sprite role counters wired to composable `(state, role)` filtering |
 | **15** | "Boss Mode" — Corporate Dashboard Toggle | **Implemented** | Pluggable `TelemetryVisualizer` (`ui/src/visualizer.ts`), interactive **Live Agent Topology Map** (`ui/src/topology.ts`), corporate skin |
 | **16** | Custom Antigravity Captain America Shield Emblem | **Implemented** | `64×64` vector emblem (`assets/logo.svg`), build-inlined as `__SHIELD_LOGO__` for Desktop & Mobile |
+| **17** | Native `ConversationService` API Integration | **Implemented** | `ListConversations`, `Pin`, `Star`, `Rename`, `Archive`, `Delete`, `CreateConversation` + DB fallback |
+| **18** | Persistent Plugin Storage (`${PLUGIN_DATA}`) | **Implemented** | `--data_dir=${PLUGIN_DATA}`, atomic `prefs.json`, `get_prefs` / `set_prefs` |
+| **19** | Native Side-Pane Artifact Opening & OS Fallback | **Implemented** | `com.google.antigravity/toggle-aux-pane` + cross-platform Linux/macOS/Windows fallback |
+| **20** | Native New-Conversation Dispatch & Auto-Open Skill | **Implemented** | `+ New` topbar modal, Forgejo `⚡ Fix`, `sendMessage(target:"new")`, `skills/open-shield/SKILL.md` |
+| **21** | Shield Logo Polish — Solid White Antigravity Silhouette | **Implemented** | Crisp `#ffffff` Antigravity silhouette centered inside `assets/logo.svg` |
 
 ---
 
@@ -590,3 +595,19 @@ As the number of tracked conversations grows, rendering all cards at once (curre
    - Preserve subtle hover/glow styling in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html) if desired.
 3. **Shipped Notes:**
    - [assets/logo.svg](file:///home/gabriel/Projects/shields_of_antigravity/assets/logo.svg) is inlined at build time by `ui/build.mjs` as `__SHIELD_LOGO__` and reused in `plugin.json` and `README.md`.
+
+---
+
+## Idea 21: Shield Logo Polish — Solid White Antigravity Silhouette
+
+- **Status:** Implemented
+- **Target Components:**
+  - [assets/logo.svg](file:///home/gabriel/Projects/shields_of_antigravity/assets/logo.svg) (inlined as `__SHIELD_LOGO__` via `ui/build.mjs` into Desktop `.emblem`, Mobile `.m-emblem`, `plugin.json`, and `README.md`).
+- **Locked Decisions:**
+  - Replace the plain `"A"` currently in the center of the Captain America shield with the actual **Antigravity logo silhouette**.
+  - Render the center mark in **solid white (`#ffffff`)** instead of the official multi-color/gradient Antigravity logo to avoid trademark/licensing issues while keeping it crisp and high-contrast against the deep navy center disc (`#1e3a8a` / `#1d4ed8`).
+
+### Implementation Plan
+1. Update the center `<path>` in `assets/logo.svg` from the current `"A"` glyph to a clean, solid-white (`#ffffff`) vector silhouette of the Antigravity emblem, centered and proportioned to fit cleanly inside the inner navy disc (`viewBox="0 0 64 64"`).
+2. Rebuild the UI bundle (`ui/build.mjs`) so `__SHIELD_LOGO__` updates across Desktop, Mobile, `plugin.json`, and `README.md`.
+3. Verify legibility at 28px (Mobile `.m-emblem`) and 40px (Desktop `.emblem`), and ensure Boss Mode (Idea 15) still swaps to the neutral corporate emblem.
