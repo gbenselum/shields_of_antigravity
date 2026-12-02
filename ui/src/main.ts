@@ -243,6 +243,11 @@ let fetchLimit = 20;
 let confirmDeleteId: string | null = null;
 let renamingConvId: string | null = null;
 let renameDraft = '';
+let showNewConvModal = false;
+let newConvPrompt = '';
+let newConvTitle = '';
+let newConvModel: 'flash' | 'pro' | 'flash_lite' = 'flash';
+let newConvBusy = false;
 
 function hydratePrefs(prefs?: ShieldPrefs): void {
   if (prefsHydrated || !prefs) return;
@@ -694,6 +699,35 @@ function renderCard(agent: AgentInfo): string {
   `;
 }
 
+function renderNewConvModal(): string {
+  if (!showNewConvModal) return '';
+  return `
+    <div class="drawer-backdrop" id="newConvBackdrop" style="z-index:1100;align-items:center;justify-content:center">
+      <div class="drawer" style="max-width:520px;width:92%;height:auto;max-height:85vh;border-radius:14px;border:1px solid var(--border);padding:18px 20px">
+        <div class="drawer-head" style="margin-bottom:12px">
+          <div class="conv-name">Start New Conversation</div>
+          <button class="btn" id="closeNewConvModal">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <input class="search" id="newConvTitleInput" type="text" placeholder="Optional title…" value="${esc(newConvTitle)}" style="width:100%" />
+          <textarea class="search" id="newConvPromptInput" rows="4" placeholder="What should the new agent work on?" style="width:100%;resize:vertical;font-family:inherit">${esc(newConvPrompt)}</textarea>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <select class="btn" id="newConvModelSelect" aria-label="Model">
+              <option value="flash" ${newConvModel === 'flash' ? 'selected' : ''}>Model: flash</option>
+              <option value="pro" ${newConvModel === 'pro' ? 'selected' : ''}>Model: pro</option>
+              <option value="flash_lite" ${newConvModel === 'flash_lite' ? 'selected' : ''}>Model: flash_lite</option>
+            </select>
+            <div style="display:flex;gap:8px">
+              <button class="btn" id="cancelNewConvBtn">Cancel</button>
+              <button class="btn active" id="submitNewConvBtn" ${newConvBusy ? 'disabled' : ''}>${newConvBusy ? 'Starting…' : '▶ Start Agent'}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderShowMore(data: TelemetryPayload): string {
   if (!data.pagination?.hasMore) return '';
   const total = data.pagination.totalKnown ?? data.agents.length;
@@ -853,6 +887,7 @@ function render(): void {
           </div>
           <div class="m-controls">
             ${fjGlobal?.configured ? `<button class="btn m-icon-btn notif-btn ${unreadNotifs > 0 ? 'forgejo-btn' : ''} ${fjOffline ? 'fj-offline-btn' : ''}" id="toggleNotifBtn" aria-label="${esc(notifTitle)}" title="${esc(notifTitle)}">${__BELL_ICON__ || '🔔'}${fjOffline ? `<span class="notif-offline-dot"></span>` : (unreadNotifs > 0 ? `<span class="notif-badge">${unreadNotifs}</span>` : '')}</button>` : ''}
+            <button class="btn m-icon-btn" id="newConvBtn" aria-label="New conversation" title="New Conversation">+</button>
             <button class="btn m-icon-btn" id="refreshBtn" aria-label="Refresh">${isRefreshing ? '…' : '↻'}</button>
             <button class="btn m-icon-btn" id="toggleViewMode" title="Switch to Full Dashboard">🖥</button>
           </div>
@@ -889,6 +924,7 @@ function render(): void {
           ${filtered.length > 0 ? filtered.map(renderMobileCard).join('') : `<div class="empty m-empty">No conversations match.</div>`}
         </main>
         ${renderShowMore(data)}
+        ${renderNewConvModal()}
       </div>
       ${renderDrawer(true)}
     `;
@@ -944,6 +980,7 @@ function render(): void {
             ${notifBtnHtml}
             <button class="btn ${autoRefresh ? 'active' : ''}" id="toggleAuto">${autoRefresh ? 'Auto-Scan: ON' : 'Auto-Scan: OFF'}</button>
             <button class="btn" id="toggleViewMode" title="Switch to Mobile Control Plane">📱 Mobile</button>
+            <button class="btn active" id="newConvBtn" title="Start a new conversation">+ New</button>
             <button class="btn" id="refreshBtn">${isRefreshing ? 'Scanning…' : '↻ Refresh'}</button>
           </div>
         </header>
@@ -1012,6 +1049,7 @@ function render(): void {
           ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
         </main>
         ${renderShowMore(data)}
+        ${renderNewConvModal()}
       </div>
       ${renderDrawer(false)}
     `;
@@ -1055,6 +1093,81 @@ function render(): void {
   });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
+  document.getElementById('newConvBtn')?.addEventListener('click', () => {
+    newConvTitle = '';
+    newConvPrompt = '';
+    showNewConvModal = true;
+    render();
+    (document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null)?.focus();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fix-forgejo-num]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.getAttribute('data-fix-forgejo-kind') || 'Issue';
+      const num = btn.getAttribute('data-fix-forgejo-num') || '';
+      const title = btn.getAttribute('data-fix-forgejo-title') || '';
+      const url = btn.getAttribute('data-fix-forgejo-url') || '';
+      newConvTitle = `${kind} #${num}: ${title}`.slice(0, 80);
+      newConvPrompt = `Please investigate and fix Forgejo ${kind} #${num}: ${title}\n${url}`.trim();
+      showNewConvModal = true;
+      render();
+      (document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null)?.focus();
+    });
+  });
+
+  document.getElementById('closeNewConvModal')?.addEventListener('click', () => {
+    showNewConvModal = false;
+    render();
+  });
+  document.getElementById('cancelNewConvBtn')?.addEventListener('click', () => {
+    showNewConvModal = false;
+    render();
+  });
+  document.getElementById('newConvBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      showNewConvModal = false;
+      render();
+    }
+  });
+  document.getElementById('submitNewConvBtn')?.addEventListener('click', () => {
+    const titleEl = document.getElementById('newConvTitleInput') as HTMLInputElement | null;
+    const promptEl = document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null;
+    const modelEl = document.getElementById('newConvModelSelect') as HTMLSelectElement | null;
+    const prompt = (promptEl?.value ?? newConvPrompt).trim();
+    const title = (titleEl?.value ?? newConvTitle).trim();
+    const model = (modelEl?.value as typeof newConvModel) || newConvModel;
+    if (!prompt || newConvBusy) return;
+    newConvBusy = true;
+    newConvModel = model;
+    render();
+    void (async () => {
+      try {
+        const caps = app.getHostCapabilities?.() as Record<string, unknown> | undefined;
+        if (caps?.message && typeof (app as any).sendMessage === 'function') {
+          await (app as any).sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+            target: 'new',
+          });
+        } else {
+          await app.callServerTool({
+            name: 'create_conversation',
+            arguments: { prompt, title, model },
+          });
+        }
+        showNewConvModal = false;
+        newConvPrompt = '';
+        newConvTitle = '';
+        followToast = 'New conversation started!';
+        await refreshNow();
+      } catch (err) {
+        logClientError('new_conversation', String(err));
+      } finally {
+        newConvBusy = false;
+        render();
+      }
+    })();
+  });
   document.getElementById('showMoreBtn')?.addEventListener('click', () => {
     fetchLimit += 20;
     void refreshNow();
@@ -1529,6 +1642,7 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
             <div class="fj-row-sub"><span>${esc(pr.head)} → ${esc(pr.base)}</span>${pr.user ? `<span>@${esc(pr.user)}</span>` : ''}</div>
           </div>
           <div class="fj-row-actions">
+            <button class="btn" data-fix-forgejo-kind="PR" data-fix-forgejo-num="${pr.number}" data-fix-forgejo-title="${esc(pr.title)}" data-fix-forgejo-url="${esc(pr.url)}" title="Start new conversation for PR #${pr.number}">⚡ Fix</button>
             <button class="btn forgejo-btn" data-merge-pr="${pr.number}" ${forgejoActionBusy ? 'disabled' : ''} title="Merge Pull Request #${pr.number}">Merge</button>
           </div>
         </div>
@@ -1543,6 +1657,7 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
             <div class="fj-row-sub">${iss.labels.map((lb) => `<span>[${esc(lb)}]</span>`).join('')}</div>
           </div>
           <div class="fj-row-actions">
+            <button class="btn" data-fix-forgejo-kind="Issue" data-fix-forgejo-num="${iss.number}" data-fix-forgejo-title="${esc(iss.title)}" data-fix-forgejo-url="${esc(iss.url)}" title="Start new conversation to fix Issue #${iss.number}">⚡ Fix</button>
             <button class="btn active" data-dispatch-issue="${iss.number}" data-issue-title="${esc(iss.title)}" ${isSending ? 'disabled' : ''} title="Send issue #${iss.number} to this agent">Send</button>
           </div>
         </div>
