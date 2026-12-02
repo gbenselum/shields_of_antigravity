@@ -1359,9 +1359,24 @@ function render(): void {
   });
 
   document.getElementById('artOpenHostBtn')?.addEventListener('click', () => {
-    if (followingAgentId && activeArtifact) {
-      void openFollow(followingAgentId, false, 'open_artifact', activeArtifact.path);
-    }
+    if (!followingAgentId || !activeArtifact) return;
+    const artPath = activeArtifact.path;
+    const convId = followingAgentId;
+    void (async () => {
+      try {
+        const reqFn = (app as any).request;
+        if (typeof reqFn === 'function') {
+          await reqFn.call(app, {
+            method: 'com.google.antigravity/toggle-aux-pane',
+            params: { tabType: 'fileView', uri: `file://${artPath}` },
+          });
+          return;
+        }
+      } catch {
+        // Fall back to OS host opener below
+      }
+      await openFollow(convId, false, 'open_artifact', artPath);
+    })();
   });
 
   document.getElementById('artImgPreview')?.addEventListener('click', () => {
