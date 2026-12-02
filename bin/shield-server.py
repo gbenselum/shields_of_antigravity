@@ -2200,7 +2200,13 @@ def get_conversation_feed(conv_id: str, limit: int = 20) -> Dict[str, Any]:
 
 
 def _copy_to_clipboard(text: str) -> bool:
-    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["pbcopy"]):
+    if sys.platform == "darwin":
+        cmds: Tuple[List[str], ...] = (["pbcopy"],)
+    elif sys.platform == "win32":
+        cmds = (["clip"],)
+    else:
+        cmds = (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"])
+    for cmd in cmds:
         try:
             res = subprocess.run(cmd, input=text.encode("utf-8"), check=False, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if res.returncode == 0:
@@ -2213,6 +2219,9 @@ def _copy_to_clipboard(text: str) -> bool:
 
 
 def _open_with_os(target: str) -> None:
+    if sys.platform == "win32":
+        os.startfile(target)  # type: ignore[attr-defined]
+        return
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
