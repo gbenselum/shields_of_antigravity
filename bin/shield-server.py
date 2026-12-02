@@ -1952,7 +1952,7 @@ def _inspect_conversation(
     }
 
 
-def _call_conversation_service(method: str, body: Dict[str, Any], timeout: float = 2.5) -> Optional[Dict[str, Any]]:
+def _call_conversation_service(method: str, body: Dict[str, Any], timeout: float = 1.2) -> Optional[Dict[str, Any]]:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     if not addr or not csrf:
@@ -2983,6 +2983,16 @@ def handle_request(req: Dict[str, Any]) -> None:
         })
 
 
+def _start_prewarm() -> None:
+    def _warm() -> None:
+        try:
+            scan_agents(limit=20)
+        except Exception as exc:
+            logger.debug("Pre-warm scan failed: %s", exc)
+    t = threading.Thread(target=_warm, name="shield-prewarm", daemon=True)
+    t.start()
+
+
 def main() -> None:
     global DATA_DIR
     parser = argparse.ArgumentParser(add_help=False)
@@ -2991,6 +3001,7 @@ def main() -> None:
     if known.data_dir and "${PLUGIN_DATA}" not in known.data_dir:
         DATA_DIR = Path(known.data_dir).expanduser()
     _start_github_status_poller()
+    _start_prewarm()
     for line in sys.stdin:
         line = line.strip()
         if not line:
