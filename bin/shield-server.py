@@ -3,6 +3,7 @@
 MCP App server for monitoring Antigravity agents and conversations in real time.
 """
 
+import argparse
 import base64
 import json
 import logging
@@ -29,7 +30,53 @@ APP_URI = "ui://shield/app.html"
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "dist" / "app.html"
 BRAIN_DIR = Path(os.environ.get("ANTIGRAVITY_BRAIN_DIR", str(Path.home() / ".gemini" / "antigravity" / "brain")))
 APP_DATA_DIR = BRAIN_DIR.parent
+DATA_DIR = Path(os.environ.get("SHIELD_DATA_DIR", str(Path.home() / ".config" / "shield")))
 LOG_PATH = Path(os.environ.get("SHIELD_LOG_PATH", str(PLUGIN_ROOT / "shield.log")))
+
+DEFAULT_PREFS: Dict[str, Any] = {
+    "viewMode": "auto",
+    "bossMode": False,
+    "autoRefresh": True,
+    "defaultFilter": "ALL",
+    "defaultRoleFilter": "ALL",
+}
+_PREFS_LOCK = threading.Lock()
+
+
+def _prefs_path() -> Path:
+    return DATA_DIR / "prefs.json"
+
+
+def _load_prefs() -> Dict[str, Any]:
+    prefs = dict(DEFAULT_PREFS)
+    p = _prefs_path()
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k in DEFAULT_PREFS:
+                    if k in raw:
+                        prefs[k] = raw[k]
+    except Exception as exc:
+        logger.warning("Failed to load prefs from %s: %s", p, exc)
+    return prefs
+
+
+def _save_prefs(patch: Dict[str, Any]) -> Dict[str, Any]:
+    with _PREFS_LOCK:
+        current = _load_prefs()
+        for k, v in patch.items():
+            if k in DEFAULT_PREFS:
+                current[k] = v
+        p = _prefs_path()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception as exc:
+            logger.warning("Failed to save prefs to %s: %s", p, exc)
+        return current
 
 logger = logging.getLogger("shield")
 logger.setLevel(logging.INFO)
@@ -2005,6 +2052,7 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
         "summary": summary,
         "forgejo": _get_forgejo_notifications(),
         "githubStatus": gh_status,
+        "prefs": _load_prefs(),
         "agents": filtered[:limit],
     }
 
@@ -2386,6 +2434,29 @@ TOOLS = [
         },
     },
     {
+        "name": "get_prefs",
+        "title": "Get UI preferences",
+        "description": "App-only tool to load persisted S.H.I.E.L.D. UI preferences.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "set_prefs",
+        "title": "Save UI preferences",
+        "description": "App-only tool to persist S.H.I.E.L.D. UI preferences.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "viewMode": {"type": "string"},
+                "bossMode": {"type": "boolean"},
+                "autoRefresh": {"type": "boolean"},
+                "defaultFilter": {"type": "string"},
+                "defaultRoleFilter": {"type": "string"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
         "name": "read_artifact",
         "title": "Read conversation artifact",
         "description": "App-only tool to safely read a conversation artifact for in-app preview or download.",
@@ -2595,6 +2666,28 @@ def handle_request(req: Dict[str, Any]) -> None:
                 },
             })
             return
+        if name == "get_prefs":
+            prefs = _load_prefs()
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Preferences loaded"}],
+                    "structuredContent": prefs,
+                },
+            })
+            return
+        if name == "set_prefs":
+            prefs = _save_prefs(args if isinstance(args, dict) else {})
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Preferences saved"}],
+                    "structuredContent": prefs,
+                },
+            })
+            return
         _send({
             "jsonrpc": "2.0",
             "id": req_id,
@@ -2639,6 +2732,12 @@ def handle_request(req: Dict[str, Any]) -> None:
 
 
 def main() -> None:
+    global DATA_DIR
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data_dir", default="")
+    known, _ = parser.parse_known_args()
+    if known.data_dir and "${PLUGIN_DATA}" not in known.data_dir:
+        DATA_DIR = Path(known.data_dir).expanduser()
     _start_github_status_poller()
     for line in sys.stdin:
         line = line.strip()

@@ -2,7 +2,7 @@
   "mcpServers": {
     "shield": {
       "command": "python3",
-      "args": ["${PLUGIN_ROOT}/bin/shield-server.py"]
+      "args": ["${PLUGIN_ROOT}/bin/shield-server.py", "--data_dir=${PLUGIN_DATA}"]
     }
   }
 }
