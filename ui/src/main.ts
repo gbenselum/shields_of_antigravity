@@ -137,6 +137,9 @@ interface AgentInfo {
   cost?: CostInfo;
   ageSeconds: number;
   updatedAt: string;
+  pinned?: boolean;
+  starred?: boolean;
+  archived?: boolean;
 }
 
 interface ShieldPrefs {
@@ -176,6 +179,12 @@ interface TelemetryPayload {
     statuses?: Record<string, unknown>;
   };
   prefs?: ShieldPrefs;
+  pagination?: {
+    pageSize: number;
+    nextPageToken?: string;
+    hasMore?: boolean;
+    totalKnown?: number;
+  };
   agents: AgentInfo[];
 }
 
@@ -230,6 +239,10 @@ let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 let bossMode = false;
 let prefsHydrated = false;
+let fetchLimit = 20;
+let confirmDeleteId: string | null = null;
+let renamingConvId: string | null = null;
+let renameDraft = '';
 
 function hydratePrefs(prefs?: ShieldPrefs): void {
   if (prefsHydrated || !prefs) return;
@@ -681,6 +694,18 @@ function renderCard(agent: AgentInfo): string {
   `;
 }
 
+function renderShowMore(data: TelemetryPayload): string {
+  if (!data.pagination?.hasMore) return '';
+  const total = data.pagination.totalKnown ?? data.agents.length;
+  return `
+    <div class="show-more-wrap">
+      <button class="btn show-more-btn" id="showMoreBtn">
+        Show More (+20) <span class="show-more-meta">showing ${data.agents.length}${total > data.agents.length ? ` of ${total}` : ''}</span>
+      </button>
+    </div>
+  `;
+}
+
 function render(): void {
   const root = document.getElementById('root');
   if (!root) return;
@@ -863,6 +888,7 @@ function render(): void {
         <main class="m-list">
           ${filtered.length > 0 ? filtered.map(renderMobileCard).join('') : `<div class="empty m-empty">No conversations match.</div>`}
         </main>
+        ${renderShowMore(data)}
       </div>
       ${renderDrawer(true)}
     `;
@@ -985,6 +1011,7 @@ function render(): void {
         <main class="grid">
           ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
         </main>
+        ${renderShowMore(data)}
       </div>
       ${renderDrawer(false)}
     `;
@@ -1028,6 +1055,10 @@ function render(): void {
   });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
+  document.getElementById('showMoreBtn')?.addEventListener('click', () => {
+    fetchLimit += 20;
+    void refreshNow();
+  });
   document.getElementById('toggleAuto')?.addEventListener('click', () => {
     autoRefresh = !autoRefresh;
     savePrefs({ autoRefresh });
@@ -1092,6 +1123,76 @@ function render(): void {
 
   document.getElementById('gotoConvBtn')?.addEventListener('click', () => {
     if (followingAgentId) void openFollow(followingAgentId, false, 'open_conversation');
+  });
+
+  document.getElementById('pinConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    void app.callServerTool({
+      name: 'pin_conversation',
+      arguments: { conversationId: followingAgentId, pinned: !(agent?.pinned) },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('starConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    void app.callServerTool({
+      name: 'star_conversation',
+      arguments: { conversationId: followingAgentId, starred: !(agent?.starred) },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('renameConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    renamingConvId = followingAgentId;
+    renameDraft = agent?.name || agent?.task || '';
+    render();
+    (document.getElementById('renameConvInput') as HTMLInputElement | null)?.focus();
+  });
+
+  document.getElementById('saveRenameBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const input = document.getElementById('renameConvInput') as HTMLInputElement | null;
+    const title = (input?.value ?? renameDraft).trim();
+    if (!title) return;
+    renamingConvId = null;
+    void app.callServerTool({
+      name: 'rename_conversation',
+      arguments: { conversationId: followingAgentId, title },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('cancelRenameBtn')?.addEventListener('click', () => {
+    renamingConvId = null;
+    render();
+  });
+
+  document.getElementById('archiveConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const cid = followingAgentId;
+    followingAgentId = null;
+    void app.callServerTool({
+      name: 'archive_conversation',
+      arguments: { conversationId: cid, archived: true },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('deleteConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    if (confirmDeleteId !== followingAgentId) {
+      confirmDeleteId = followingAgentId;
+      render();
+      return;
+    }
+    const cid = followingAgentId;
+    confirmDeleteId = null;
+    followingAgentId = null;
+    void app.callServerTool({
+      name: 'delete_conversation',
+      arguments: { conversationId: cid },
+    }).then(() => refreshNow());
   });
 
   document.getElementById('openTermBtn')?.addEventListener('click', () => {
@@ -1794,7 +1895,19 @@ function renderDrawer(mobile = false): string {
           <button class="btn active" id="gotoConvBtn">📋 Copy Conversation ID</button>
           ${agent.projectPath ? `<button class="btn" id="openFolderBtn">📁 Project Folder</button>` : ''}
           ${forgeUrl ? `<button class="btn ${isForgejo ? 'forgejo-btn' : ''}" data-open-url="${esc(forgeUrl)}">${forgeLabel}</button>` : ''}
+          <button class="btn ${agent.pinned ? 'active' : ''}" id="pinConvBtn" title="${agent.pinned ? 'Unpin' : 'Pin'}">${agent.pinned ? '📌 Pinned' : '📌 Pin'}</button>
+          <button class="btn ${agent.starred ? 'active' : ''}" id="starConvBtn" title="${agent.starred ? 'Unstar' : 'Star'}">${agent.starred ? '★ Starred' : '☆ Star'}</button>
+          <button class="btn" id="renameConvBtn">✎ Rename</button>
+          <button class="btn" id="archiveConvBtn">🗄 Archive</button>
+          <button class="btn danger" id="deleteConvBtn">${confirmDeleteId === agent.id ? 'Confirm Delete?' : '🗑 Delete'}</button>
         </div>
+        ${renamingConvId === agent.id ? `
+          <div class="drawer-actions" style="margin-top:6px">
+            <input class="search" id="renameConvInput" type="text" value="${esc(renameDraft)}" placeholder="New conversation title…" style="flex:1;min-width:160px" />
+            <button class="btn active" id="saveRenameBtn">Save</button>
+            <button class="btn" id="cancelRenameBtn">Cancel</button>
+          </div>
+        ` : ''}
         <div class="drawer-actions">
           <button class="btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Live Feed</button>
           <button class="artifact-btn" id="drawerTabArtifacts">
@@ -2001,7 +2114,7 @@ async function refreshNow(): Promise<void> {
   isRefreshing = true;
   render();
   try {
-    const res = await app.callServerTool({ name: 'refresh_agents', arguments: { limit: 50 } });
+    const res = await app.callServerTool({ name: 'refresh_agents', arguments: { limit: fetchLimit } });
     if (res?.isError) {
       logClientError('refresh_agents', JSON.stringify(res.content));
     } else if (res?.structuredContent) {
