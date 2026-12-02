@@ -3,6 +3,7 @@
 MCP App server for monitoring Antigravity agents and conversations in real time.
 """
 
+import argparse
 import base64
 import json
 import logging
@@ -29,7 +30,53 @@ APP_URI = "ui://shield/app.html"
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "dist" / "app.html"
 BRAIN_DIR = Path(os.environ.get("ANTIGRAVITY_BRAIN_DIR", str(Path.home() / ".gemini" / "antigravity" / "brain")))
 APP_DATA_DIR = BRAIN_DIR.parent
+DATA_DIR = Path(os.environ.get("SHIELD_DATA_DIR", str(Path.home() / ".config" / "shield")))
 LOG_PATH = Path(os.environ.get("SHIELD_LOG_PATH", str(PLUGIN_ROOT / "shield.log")))
+
+DEFAULT_PREFS: Dict[str, Any] = {
+    "viewMode": "auto",
+    "bossMode": False,
+    "autoRefresh": True,
+    "defaultFilter": "ALL",
+    "defaultRoleFilter": "ALL",
+}
+_PREFS_LOCK = threading.Lock()
+
+
+def _prefs_path() -> Path:
+    return DATA_DIR / "prefs.json"
+
+
+def _load_prefs() -> Dict[str, Any]:
+    prefs = dict(DEFAULT_PREFS)
+    p = _prefs_path()
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k in DEFAULT_PREFS:
+                    if k in raw:
+                        prefs[k] = raw[k]
+    except Exception as exc:
+        logger.warning("Failed to load prefs from %s: %s", p, exc)
+    return prefs
+
+
+def _save_prefs(patch: Dict[str, Any]) -> Dict[str, Any]:
+    with _PREFS_LOCK:
+        current = _load_prefs()
+        for k, v in patch.items():
+            if k in DEFAULT_PREFS:
+                current[k] = v
+        p = _prefs_path()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception as exc:
+            logger.warning("Failed to save prefs to %s: %s", p, exc)
+        return current
 
 logger = logging.getLogger("shield")
 logger.setLevel(logging.INFO)
@@ -1905,7 +1952,88 @@ def _inspect_conversation(
     }
 
 
-def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
+def _call_conversation_service(method: str, body: Dict[str, Any], timeout: float = 2.5) -> Optional[Dict[str, Any]]:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not addr or not csrf:
+        return None
+    url = f"http://{addr}/product.v1.ConversationService/{method}"
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+    except Exception as exc:
+        logger.debug("ConversationService/%s unavailable: %s", method, exc)
+        return None
+
+
+def _fetch_conversation_service_index(limit: int, page_token: str = "") -> Tuple[Dict[str, Dict[str, Any]], str, bool]:
+    """Fetch authoritative conversation metadata from ConversationService if reachable."""
+    body: Dict[str, Any] = {"pageSize": min(max(limit, 1), 100), "includeArchived": False}
+    if page_token:
+        body["pageToken"] = page_token
+    res = _call_conversation_service("ListConversations", body)
+    if not isinstance(res, dict) or not isinstance(res.get("conversations"), list):
+        return {}, "", False
+    out: Dict[str, Dict[str, Any]] = {}
+    for c in res["conversations"]:
+        if isinstance(c, dict) and c.get("id"):
+            out[str(c["id"])] = c
+    nxt = str(res.get("nextPageToken") or "")
+    return out, nxt, bool(nxt)
+
+
+def _update_conversation_annotation(conv_id: str, annotations: Dict[str, Any]) -> Dict[str, Any]:
+    res = _call_conversation_service(
+        "UpdateConversation",
+        {"conversationId": conv_id, "annotations": annotations},
+    )
+    if isinstance(res, dict) and res.get("id"):
+        return {"ok": True, "conversation": res}
+    return {"ok": False, "error": "ConversationService unavailable or update failed"}
+
+
+def _delete_conversation_api(conv_id: str) -> Dict[str, Any]:
+    res = _call_conversation_service("DeleteConversation", {"conversationId": conv_id})
+    if res is not None:
+        return {"ok": True, "deletedId": conv_id}
+    return {"ok": False, "error": "ConversationService unavailable or delete failed"}
+
+
+def _create_conversation_api(
+    prompt: str = "",
+    title: str = "",
+    model: str = "flash",
+    project_id: str = "",
+    tags: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"model": model or "flash"}
+    if title:
+        body["title"] = title
+    if project_id:
+        body["projectId"] = project_id
+    if tags:
+        body["tags"] = tags
+    if prompt:
+        body["prompt"] = [{"text": prompt}]
+    res = _call_conversation_service("CreateConversation", body)
+    if isinstance(res, dict) and isinstance(res.get("conversation"), dict):
+        return {"ok": True, "conversation": res["conversation"]}
+    return {"ok": False, "error": "ConversationService unavailable or create failed"}
+
+
+def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = "") -> Dict[str, Any]:
     now = time.time()
     agents: List[Dict[str, Any]] = []
     errors: List[str] = []
@@ -1997,6 +2125,26 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
     if gh_status.get("error"):
         errors.append(str(gh_status["error"]))
 
+    cs_map, cs_next_token, cs_has_more = _fetch_conversation_service_index(limit, page_token)
+    if cs_map:
+        for a in agents:
+            cs = cs_map.get(a["id"])
+            if not cs:
+                continue
+            ann = cs.get("annotations") if isinstance(cs.get("annotations"), dict) else {}
+            st = cs.get("state") if isinstance(cs.get("state"), dict) else {}
+            if ann.get("title"):
+                a["name"] = str(ann["title"])
+            a["pinned"] = bool(ann.get("pinned", False))
+            a["starred"] = bool(ann.get("starred", False))
+            a["archived"] = bool(ann.get("archived", False))
+            run_state = str(st.get("runState", ""))
+            if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING") and a["state"] != "ERROR":
+                a["state"] = "ACTIVE"
+        filtered = [a for a in filtered if not a.get("archived")]
+
+    has_more = cs_has_more or (len(filtered) > limit)
+
     return {
         "timestamp": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
         "brainDir": str(BRAIN_DIR),
@@ -2005,6 +2153,13 @@ def scan_agents(limit: int = 40, state_filter: str = "all") -> Dict[str, Any]:
         "summary": summary,
         "forgejo": _get_forgejo_notifications(),
         "githubStatus": gh_status,
+        "prefs": _load_prefs(),
+        "pagination": {
+            "pageSize": limit,
+            "nextPageToken": cs_next_token,
+            "hasMore": has_more,
+            "totalKnown": len(filtered),
+        },
         "agents": filtered[:limit],
     }
 
@@ -2045,7 +2200,13 @@ def get_conversation_feed(conv_id: str, limit: int = 20) -> Dict[str, Any]:
 
 
 def _copy_to_clipboard(text: str) -> bool:
-    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["pbcopy"]):
+    if sys.platform == "darwin":
+        cmds: Tuple[List[str], ...] = (["pbcopy"],)
+    elif sys.platform == "win32":
+        cmds = (["clip"],)
+    else:
+        cmds = (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"])
+    for cmd in cmds:
         try:
             res = subprocess.run(cmd, input=text.encode("utf-8"), check=False, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if res.returncode == 0:
@@ -2058,6 +2219,9 @@ def _copy_to_clipboard(text: str) -> bool:
 
 
 def _open_with_os(target: str) -> None:
+    if sys.platform == "win32":
+        os.startfile(target)  # type: ignore[attr-defined]
+        return
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -2386,6 +2550,112 @@ TOOLS = [
         },
     },
     {
+        "name": "pin_conversation",
+        "title": "Pin or unpin conversation",
+        "description": "Pin or unpin a conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "pinned": {"type": "boolean"},
+            },
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "star_conversation",
+        "title": "Star or unstar conversation",
+        "description": "Star or unstar a conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "starred": {"type": "boolean"},
+            },
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "rename_conversation",
+        "title": "Rename conversation",
+        "description": "Rename a conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "title": {"type": "string"},
+            },
+            "required": ["conversationId", "title"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "archive_conversation",
+        "title": "Archive or unarchive conversation",
+        "description": "Archive or unarchive a conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "archived": {"type": "boolean"},
+            },
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "delete_conversation",
+        "title": "Delete conversation",
+        "description": "Permanently delete a conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"conversationId": {"type": "string"}},
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "create_conversation",
+        "title": "Create new conversation",
+        "description": "Create a new Antigravity conversation via ConversationService.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "title": {"type": "string"},
+                "model": {"type": "string"},
+                "projectId": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "get_prefs",
+        "title": "Get UI preferences",
+        "description": "App-only tool to load persisted S.H.I.E.L.D. UI preferences.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "set_prefs",
+        "title": "Save UI preferences",
+        "description": "App-only tool to persist S.H.I.E.L.D. UI preferences.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "viewMode": {"type": "string"},
+                "bossMode": {"type": "boolean"},
+                "autoRefresh": {"type": "boolean"},
+                "defaultFilter": {"type": "string"},
+                "defaultRoleFilter": {"type": "string"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
         "name": "read_artifact",
         "title": "Read conversation artifact",
         "description": "App-only tool to safely read a conversation artifact for in-app preview or download.",
@@ -2595,6 +2865,81 @@ def handle_request(req: Dict[str, Any]) -> None:
                 },
             })
             return
+        if name in ("pin_conversation", "star_conversation", "rename_conversation", "archive_conversation"):
+            cid = str(args.get("conversationId", ""))
+            ann: Dict[str, Any] = {}
+            if name == "pin_conversation":
+                ann["pinned"] = bool(args.get("pinned", True))
+            elif name == "star_conversation":
+                ann["starred"] = bool(args.get("starred", True))
+            elif name == "rename_conversation":
+                ann["title"] = str(args.get("title", ""))
+            elif name == "archive_conversation":
+                ann["archived"] = bool(args.get("archived", True))
+            res = _update_conversation_annotation(cid, ann)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Updated conversation" if res.get("ok") else res.get("error", "Failed")}],
+                    "structuredContent": res,
+                    "isError": not res.get("ok"),
+                },
+            })
+            return
+        if name == "delete_conversation":
+            cid = str(args.get("conversationId", ""))
+            res = _delete_conversation_api(cid)
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Deleted conversation" if res.get("ok") else res.get("error", "Failed")}],
+                    "structuredContent": res,
+                    "isError": not res.get("ok"),
+                },
+            })
+            return
+        if name == "create_conversation":
+            res = _create_conversation_api(
+                prompt=str(args.get("prompt", "")),
+                title=str(args.get("title", "")),
+                model=str(args.get("model", "flash")),
+                project_id=str(args.get("projectId", "")),
+                tags=args.get("tags") if isinstance(args.get("tags"), list) else None,
+            )
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Created conversation" if res.get("ok") else res.get("error", "Failed")}],
+                    "structuredContent": res,
+                    "isError": not res.get("ok"),
+                },
+            })
+            return
+        if name == "get_prefs":
+            prefs = _load_prefs()
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Preferences loaded"}],
+                    "structuredContent": prefs,
+                },
+            })
+            return
+        if name == "set_prefs":
+            prefs = _save_prefs(args if isinstance(args, dict) else {})
+            _send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Preferences saved"}],
+                    "structuredContent": prefs,
+                },
+            })
+            return
         _send({
             "jsonrpc": "2.0",
             "id": req_id,
@@ -2639,6 +2984,12 @@ def handle_request(req: Dict[str, Any]) -> None:
 
 
 def main() -> None:
+    global DATA_DIR
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data_dir", default="")
+    known, _ = parser.parse_known_args()
+    if known.data_dir and "${PLUGIN_DATA}" not in known.data_dir:
+        DATA_DIR = Path(known.data_dir).expanduser()
     _start_github_status_poller()
     for line in sys.stdin:
         line = line.strip()

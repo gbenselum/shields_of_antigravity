@@ -137,6 +137,17 @@ interface AgentInfo {
   cost?: CostInfo;
   ageSeconds: number;
   updatedAt: string;
+  pinned?: boolean;
+  starred?: boolean;
+  archived?: boolean;
+}
+
+interface ShieldPrefs {
+  viewMode?: 'auto' | 'mobile' | 'desktop';
+  bossMode?: boolean;
+  autoRefresh?: boolean;
+  defaultFilter?: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
+  defaultRoleFilter?: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT';
 }
 
 interface TelemetryPayload {
@@ -161,6 +172,18 @@ interface TelemetryPayload {
     webUrl: string;
     unreadNotifications: number;
     notifications: ForgejoNotification[];
+  };
+  githubStatus?: {
+    configured?: boolean;
+    error?: string;
+    statuses?: Record<string, unknown>;
+  };
+  prefs?: ShieldPrefs;
+  pagination?: {
+    pageSize: number;
+    nextPageToken?: string;
+    hasMore?: boolean;
+    totalKnown?: number;
   };
   agents: AgentInfo[];
 }
@@ -215,6 +238,40 @@ let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 let bossMode = false;
+let prefsHydrated = false;
+let fetchLimit = 20;
+let confirmDeleteId: string | null = null;
+let renamingConvId: string | null = null;
+let renameDraft = '';
+let showNewConvModal = false;
+let newConvPrompt = '';
+let newConvTitle = '';
+let newConvModel: 'flash' | 'pro' | 'flash_lite' = 'flash';
+let newConvBusy = false;
+
+function hydratePrefs(prefs?: ShieldPrefs): void {
+  if (prefsHydrated || !prefs) return;
+  prefsHydrated = true;
+  if (prefs.viewMode === 'auto' || prefs.viewMode === 'mobile' || prefs.viewMode === 'desktop') {
+    viewModeOverride = prefs.viewMode;
+  }
+  if (typeof prefs.bossMode === 'boolean') {
+    bossMode = prefs.bossMode;
+  }
+  if (typeof prefs.autoRefresh === 'boolean') {
+    autoRefresh = prefs.autoRefresh;
+  }
+  if (prefs.defaultFilter && ['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'].includes(prefs.defaultFilter)) {
+    selectedFilter = prefs.defaultFilter;
+  }
+  if (prefs.defaultRoleFilter && ['ALL', 'SWARM', 'AGENT', 'SUBAGENT'].includes(prefs.defaultRoleFilter)) {
+    selectedRoleFilter = prefs.defaultRoleFilter;
+  }
+}
+
+function savePrefs(patch: Partial<ShieldPrefs>): void {
+  void app.callServerTool({ name: 'set_prefs', arguments: patch }).catch(() => {});
+}
 let activeVisualizer: TelemetryVisualizer = galaga;
 
 try {
@@ -642,6 +699,47 @@ function renderCard(agent: AgentInfo): string {
   `;
 }
 
+function renderNewConvModal(): string {
+  if (!showNewConvModal) return '';
+  return `
+    <div class="drawer-backdrop" id="newConvBackdrop" style="z-index:1100;align-items:center;justify-content:center">
+      <div class="drawer" style="max-width:520px;width:92%;height:auto;max-height:85vh;border-radius:14px;border:1px solid var(--border);padding:18px 20px">
+        <div class="drawer-head" style="margin-bottom:12px">
+          <div class="conv-name">Start New Conversation</div>
+          <button class="btn" id="closeNewConvModal">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <input class="search" id="newConvTitleInput" type="text" placeholder="Optional title…" value="${esc(newConvTitle)}" style="width:100%" />
+          <textarea class="search" id="newConvPromptInput" rows="4" placeholder="What should the new agent work on?" style="width:100%;resize:vertical;font-family:inherit">${esc(newConvPrompt)}</textarea>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <select class="btn" id="newConvModelSelect" aria-label="Model">
+              <option value="flash" ${newConvModel === 'flash' ? 'selected' : ''}>Model: flash</option>
+              <option value="pro" ${newConvModel === 'pro' ? 'selected' : ''}>Model: pro</option>
+              <option value="flash_lite" ${newConvModel === 'flash_lite' ? 'selected' : ''}>Model: flash_lite</option>
+            </select>
+            <div style="display:flex;gap:8px">
+              <button class="btn" id="cancelNewConvBtn">Cancel</button>
+              <button class="btn active" id="submitNewConvBtn" ${newConvBusy ? 'disabled' : ''}>${newConvBusy ? 'Starting…' : '▶ Start Agent'}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderShowMore(data: TelemetryPayload): string {
+  if (!data.pagination?.hasMore) return '';
+  const total = data.pagination.totalKnown ?? data.agents.length;
+  return `
+    <div class="show-more-wrap">
+      <button class="btn show-more-btn" id="showMoreBtn">
+        Show More (+20) <span class="show-more-meta">showing ${data.agents.length}${total > data.agents.length ? ` of ${total}` : ''}</span>
+      </button>
+    </div>
+  `;
+}
+
 function render(): void {
   const root = document.getElementById('root');
   if (!root) return;
@@ -789,6 +887,7 @@ function render(): void {
           </div>
           <div class="m-controls">
             ${fjGlobal?.configured ? `<button class="btn m-icon-btn notif-btn ${unreadNotifs > 0 ? 'forgejo-btn' : ''} ${fjOffline ? 'fj-offline-btn' : ''}" id="toggleNotifBtn" aria-label="${esc(notifTitle)}" title="${esc(notifTitle)}">${__BELL_ICON__ || '🔔'}${fjOffline ? `<span class="notif-offline-dot"></span>` : (unreadNotifs > 0 ? `<span class="notif-badge">${unreadNotifs}</span>` : '')}</button>` : ''}
+            <button class="btn m-icon-btn" id="newConvBtn" aria-label="New conversation" title="New Conversation">+</button>
             <button class="btn m-icon-btn" id="refreshBtn" aria-label="Refresh">${isRefreshing ? '…' : '↻'}</button>
             <button class="btn m-icon-btn" id="toggleViewMode" title="Switch to Full Dashboard">🖥</button>
           </div>
@@ -824,6 +923,8 @@ function render(): void {
         <main class="m-list">
           ${filtered.length > 0 ? filtered.map(renderMobileCard).join('') : `<div class="empty m-empty">No conversations match.</div>`}
         </main>
+        ${renderShowMore(data)}
+        ${renderNewConvModal()}
       </div>
       ${renderDrawer(true)}
     `;
@@ -879,6 +980,7 @@ function render(): void {
             ${notifBtnHtml}
             <button class="btn ${autoRefresh ? 'active' : ''}" id="toggleAuto">${autoRefresh ? 'Auto-Scan: ON' : 'Auto-Scan: OFF'}</button>
             <button class="btn" id="toggleViewMode" title="Switch to Mobile Control Plane">📱 Mobile</button>
+            <button class="btn active" id="newConvBtn" title="Start a new conversation">+ New</button>
             <button class="btn" id="refreshBtn">${isRefreshing ? 'Scanning…' : '↻ Refresh'}</button>
           </div>
         </header>
@@ -946,6 +1048,8 @@ function render(): void {
         <main class="grid">
           ${filtered.length > 0 ? filtered.map(renderCard).join('') : `<div class="empty">No agents match the current filter.</div>`}
         </main>
+        ${renderShowMore(data)}
+        ${renderNewConvModal()}
       </div>
       ${renderDrawer(false)}
     `;
@@ -984,12 +1088,93 @@ function render(): void {
     } catch {
       // ignore
     }
+    savePrefs({ bossMode });
     render();
   });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
+  document.getElementById('newConvBtn')?.addEventListener('click', () => {
+    newConvTitle = '';
+    newConvPrompt = '';
+    showNewConvModal = true;
+    render();
+    (document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null)?.focus();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fix-forgejo-num]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.getAttribute('data-fix-forgejo-kind') || 'Issue';
+      const num = btn.getAttribute('data-fix-forgejo-num') || '';
+      const title = btn.getAttribute('data-fix-forgejo-title') || '';
+      const url = btn.getAttribute('data-fix-forgejo-url') || '';
+      newConvTitle = `${kind} #${num}: ${title}`.slice(0, 80);
+      newConvPrompt = `Please investigate and fix Forgejo ${kind} #${num}: ${title}\n${url}`.trim();
+      showNewConvModal = true;
+      render();
+      (document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null)?.focus();
+    });
+  });
+
+  document.getElementById('closeNewConvModal')?.addEventListener('click', () => {
+    showNewConvModal = false;
+    render();
+  });
+  document.getElementById('cancelNewConvBtn')?.addEventListener('click', () => {
+    showNewConvModal = false;
+    render();
+  });
+  document.getElementById('newConvBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      showNewConvModal = false;
+      render();
+    }
+  });
+  document.getElementById('submitNewConvBtn')?.addEventListener('click', () => {
+    const titleEl = document.getElementById('newConvTitleInput') as HTMLInputElement | null;
+    const promptEl = document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null;
+    const modelEl = document.getElementById('newConvModelSelect') as HTMLSelectElement | null;
+    const prompt = (promptEl?.value ?? newConvPrompt).trim();
+    const title = (titleEl?.value ?? newConvTitle).trim();
+    const model = (modelEl?.value as typeof newConvModel) || newConvModel;
+    if (!prompt || newConvBusy) return;
+    newConvBusy = true;
+    newConvModel = model;
+    render();
+    void (async () => {
+      try {
+        const caps = app.getHostCapabilities?.() as Record<string, unknown> | undefined;
+        if (caps?.message && typeof (app as any).sendMessage === 'function') {
+          await (app as any).sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+            target: 'new',
+          });
+        } else {
+          await app.callServerTool({
+            name: 'create_conversation',
+            arguments: { prompt, title, model },
+          });
+        }
+        showNewConvModal = false;
+        newConvPrompt = '';
+        newConvTitle = '';
+        followToast = 'New conversation started!';
+        await refreshNow();
+      } catch (err) {
+        logClientError('new_conversation', String(err));
+      } finally {
+        newConvBusy = false;
+        render();
+      }
+    })();
+  });
+  document.getElementById('showMoreBtn')?.addEventListener('click', () => {
+    fetchLimit += 20;
+    void refreshNow();
+  });
   document.getElementById('toggleAuto')?.addEventListener('click', () => {
     autoRefresh = !autoRefresh;
+    savePrefs({ autoRefresh });
     setupPolling();
     render();
   });
@@ -997,6 +1182,7 @@ function render(): void {
   document.getElementById('toggleViewMode')?.addEventListener('click', () => {
     const next = mobile ? 'desktop' : 'mobile';
     viewModeOverride = next;
+    savePrefs({ viewMode: next });
     try {
       window.localStorage.setItem('shield_view_mode', next);
     } catch {
@@ -1050,6 +1236,76 @@ function render(): void {
 
   document.getElementById('gotoConvBtn')?.addEventListener('click', () => {
     if (followingAgentId) void openFollow(followingAgentId, false, 'open_conversation');
+  });
+
+  document.getElementById('pinConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    void app.callServerTool({
+      name: 'pin_conversation',
+      arguments: { conversationId: followingAgentId, pinned: !(agent?.pinned) },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('starConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    void app.callServerTool({
+      name: 'star_conversation',
+      arguments: { conversationId: followingAgentId, starred: !(agent?.starred) },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('renameConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const agent = currentData?.agents.find((a) => a.id === followingAgentId);
+    renamingConvId = followingAgentId;
+    renameDraft = agent?.name || agent?.task || '';
+    render();
+    (document.getElementById('renameConvInput') as HTMLInputElement | null)?.focus();
+  });
+
+  document.getElementById('saveRenameBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const input = document.getElementById('renameConvInput') as HTMLInputElement | null;
+    const title = (input?.value ?? renameDraft).trim();
+    if (!title) return;
+    renamingConvId = null;
+    void app.callServerTool({
+      name: 'rename_conversation',
+      arguments: { conversationId: followingAgentId, title },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('cancelRenameBtn')?.addEventListener('click', () => {
+    renamingConvId = null;
+    render();
+  });
+
+  document.getElementById('archiveConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    const cid = followingAgentId;
+    followingAgentId = null;
+    void app.callServerTool({
+      name: 'archive_conversation',
+      arguments: { conversationId: cid, archived: true },
+    }).then(() => refreshNow());
+  });
+
+  document.getElementById('deleteConvBtn')?.addEventListener('click', () => {
+    if (!followingAgentId) return;
+    if (confirmDeleteId !== followingAgentId) {
+      confirmDeleteId = followingAgentId;
+      render();
+      return;
+    }
+    const cid = followingAgentId;
+    confirmDeleteId = null;
+    followingAgentId = null;
+    void app.callServerTool({
+      name: 'delete_conversation',
+      arguments: { conversationId: cid },
+    }).then(() => refreshNow());
   });
 
   document.getElementById('openTermBtn')?.addEventListener('click', () => {
@@ -1216,9 +1472,24 @@ function render(): void {
   });
 
   document.getElementById('artOpenHostBtn')?.addEventListener('click', () => {
-    if (followingAgentId && activeArtifact) {
-      void openFollow(followingAgentId, false, 'open_artifact', activeArtifact.path);
-    }
+    if (!followingAgentId || !activeArtifact) return;
+    const artPath = activeArtifact.path;
+    const convId = followingAgentId;
+    void (async () => {
+      try {
+        const reqFn = (app as any).request;
+        if (typeof reqFn === 'function') {
+          await reqFn.call(app, {
+            method: 'com.google.antigravity/toggle-aux-pane',
+            params: { tabType: 'fileView', uri: `file://${artPath}` },
+          });
+          return;
+        }
+      } catch {
+        // Fall back to OS host opener below
+      }
+      await openFollow(convId, false, 'open_artifact', artPath);
+    })();
   });
 
   document.getElementById('artImgPreview')?.addEventListener('click', () => {
@@ -1371,6 +1642,7 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
             <div class="fj-row-sub"><span>${esc(pr.head)} → ${esc(pr.base)}</span>${pr.user ? `<span>@${esc(pr.user)}</span>` : ''}</div>
           </div>
           <div class="fj-row-actions">
+            <button class="btn" data-fix-forgejo-kind="PR" data-fix-forgejo-num="${pr.number}" data-fix-forgejo-title="${esc(pr.title)}" data-fix-forgejo-url="${esc(pr.url)}" title="Start new conversation for PR #${pr.number}">⚡ Fix</button>
             <button class="btn forgejo-btn" data-merge-pr="${pr.number}" ${forgejoActionBusy ? 'disabled' : ''} title="Merge Pull Request #${pr.number}">Merge</button>
           </div>
         </div>
@@ -1385,6 +1657,7 @@ function renderForgejoDrawerTab(agent: AgentInfo): string {
             <div class="fj-row-sub">${iss.labels.map((lb) => `<span>[${esc(lb)}]</span>`).join('')}</div>
           </div>
           <div class="fj-row-actions">
+            <button class="btn" data-fix-forgejo-kind="Issue" data-fix-forgejo-num="${iss.number}" data-fix-forgejo-title="${esc(iss.title)}" data-fix-forgejo-url="${esc(iss.url)}" title="Start new conversation to fix Issue #${iss.number}">⚡ Fix</button>
             <button class="btn active" data-dispatch-issue="${iss.number}" data-issue-title="${esc(iss.title)}" ${isSending ? 'disabled' : ''} title="Send issue #${iss.number} to this agent">Send</button>
           </div>
         </div>
@@ -1752,7 +2025,19 @@ function renderDrawer(mobile = false): string {
           <button class="btn active" id="gotoConvBtn">📋 Copy Conversation ID</button>
           ${agent.projectPath ? `<button class="btn" id="openFolderBtn">📁 Project Folder</button>` : ''}
           ${forgeUrl ? `<button class="btn ${isForgejo ? 'forgejo-btn' : ''}" data-open-url="${esc(forgeUrl)}">${forgeLabel}</button>` : ''}
+          <button class="btn ${agent.pinned ? 'active' : ''}" id="pinConvBtn" title="${agent.pinned ? 'Unpin' : 'Pin'}">${agent.pinned ? '📌 Pinned' : '📌 Pin'}</button>
+          <button class="btn ${agent.starred ? 'active' : ''}" id="starConvBtn" title="${agent.starred ? 'Unstar' : 'Star'}">${agent.starred ? '★ Starred' : '☆ Star'}</button>
+          <button class="btn" id="renameConvBtn">✎ Rename</button>
+          <button class="btn" id="archiveConvBtn">🗄 Archive</button>
+          <button class="btn danger" id="deleteConvBtn">${confirmDeleteId === agent.id ? 'Confirm Delete?' : '🗑 Delete'}</button>
         </div>
+        ${renamingConvId === agent.id ? `
+          <div class="drawer-actions" style="margin-top:6px">
+            <input class="search" id="renameConvInput" type="text" value="${esc(renameDraft)}" placeholder="New conversation title…" style="flex:1;min-width:160px" />
+            <button class="btn active" id="saveRenameBtn">Save</button>
+            <button class="btn" id="cancelRenameBtn">Cancel</button>
+          </div>
+        ` : ''}
         <div class="drawer-actions">
           <button class="btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Live Feed</button>
           <button class="artifact-btn" id="drawerTabArtifacts">
@@ -1959,11 +2244,12 @@ async function refreshNow(): Promise<void> {
   isRefreshing = true;
   render();
   try {
-    const res = await app.callServerTool({ name: 'refresh_agents', arguments: { limit: 50 } });
+    const res = await app.callServerTool({ name: 'refresh_agents', arguments: { limit: fetchLimit } });
     if (res?.isError) {
       logClientError('refresh_agents', JSON.stringify(res.content));
     } else if (res?.structuredContent) {
       currentData = res.structuredContent as unknown as TelemetryPayload;
+      hydratePrefs(currentData.prefs);
     }
     if (followingAgentId) {
       const agent = currentData?.agents.find((a) => a.id === followingAgentId);
@@ -2030,6 +2316,7 @@ app.ontoolinput = () => {
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
     currentData = result.structuredContent as unknown as TelemetryPayload;
+    hydratePrefs(currentData.prefs);
     render();
   }
 };
