@@ -1440,11 +1440,39 @@ def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
     m = (model_id or "").strip().lower()
     if m.startswith("models/"):
         m = m[len("models/"):]
-    if not m or "gemini" not in m:
+    if not m:
         return None
     models = _load_pricing_table()
     if m in models:
         return models[m]
+
+    # First-party Antigravity / Gemini 4+ element models (with or without "gemini-4" prefix)
+    if "carbon" in m:
+        return models.get("gemini-4-carbon")
+    if "neon" in m:
+        return models.get("gemini-4-neon")
+    if "helium" in m:
+        return models.get("gemini-helium")
+    if "hydrogen" in m:
+        return models.get("gemini-4-hydrogen")
+
+    if "gemini" not in m:
+        return None
+
+    if "gemini-4" in m:
+        if "flash" in m or "lite" in m:
+            return models.get("gemini-4-flash")
+        return models.get("gemini-4-pro")
+    if "gemini-3.8" in m or "3.8-flash" in m:
+        return models.get("gemini-3.8-flash")
+    if "gemini-3.5-flash-lite" in m or "3.5-flash-lite" in m:
+        return models.get("gemini-3.5-flash-lite")
+    if "gemini-3.1-flash-lite" in m or "3.1-flash-lite" in m:
+        return models.get("gemini-3.1-flash-lite")
+    if "gemini-3.1-pro" in m or "3.1-pro" in m:
+        return models.get("gemini-3.1-pro")
+    if "gemini-3" in m:
+        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
     if "gemini-2.5-flash-lite" in m or "2.5-flash-lite" in m:
         return models.get("gemini-2.5-flash-lite")
     if "gemini-2.5-flash" in m:
@@ -1455,12 +1483,6 @@ def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
         return models.get("gemini-2.0-flash-lite")
     if "gemini-2.0-flash" in m:
         return models.get("gemini-2.0-flash")
-    if "gemini-3" in m:
-        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
-    if "gemini-4" in m:
-        if "flash" in m or "hydrogen" in m or "lite" in m:
-            return models.get("gemini-4-flash")
-        return models.get("gemini-4-pro")
     return None
 
 
