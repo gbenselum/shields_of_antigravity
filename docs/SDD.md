@@ -11,7 +11,7 @@
 | **03** | Upgraded Token Meter, Cost & Card Rework | **Implemented** | `config/pricing.json` (Gemini 2.5+/3/4 **90% cache discount**, PR #10), segmented bar, `summary.costByProject` strip |
 | **04** | In-App Artifact Viewer & Download | **Implemented** | Path-validated `read_artifact` & `save_artifact_to_downloads`, safe Markdown (`ui/src/markdown.ts`), zoomable images, Copy & Host Open |
 | **05** | Forgejo `workflow_dispatch` Manual Triggers | **Implemented** | `trigger_forgejo_workflow`, local `.forgejo/workflows` YAML input parser, branch picker, inline confirm; 404 circuit-breaker fix (PR #6) |
-| **06** | Unified Desktop & Mobile Card Navigation | *Draft* | Pending Desktop + Mobile navigation sign-off |
+| **06** | Unified Desktop & Mobile Card Navigation | **Implemented** | Left-click/Tap Drawer, Desktop Context Menu, Mobile Bottom Sheet, Prev/Next, Hotkeys & `Ctrl+K` Palette |
 | **07** | Galaga Swarm Mothership & Escort Wings | **Implemented** | `15×10` Mothership with 2-hit pixel shield & orbiting escorts (up to 6), standard agent flanking wingmen (up to 4) |
 | **08** | Expanded Galaga Hero Viewport | **Implemented** | `ResizeObserver`-driven responsive canvas, Desktop `2×` wide layout + 2×2 KPIs + Spend card, Mobile full-width hero |
 | **09** | Distinct Pixel Sprites (Swarm / Agent / Sub-Agent) | **Implemented** | Decoupled silhouette vs state color, 4 type-specific `7×6` sub-agent sprites, 3-tone arcade palette, `ERROR` alert halo |
@@ -27,6 +27,13 @@
 | **19** | Native Side-Pane Artifact Opening & OS Fallback | **Implemented** | `com.google.antigravity/toggle-aux-pane` + cross-platform Linux/macOS/Windows fallback |
 | **20** | Native New-Conversation Dispatch & Auto-Open Skill | **Implemented** | `+ New` topbar modal, Forgejo `⚡ Fix`, `sendMessage(target:"new")`, `skills/open-shield/SKILL.md` |
 | **21** | Shield Logo Polish — Solid White Antigravity Silhouette | **Implemented** | Crisp `#ffffff` Antigravity silhouette centered inside `assets/logo.svg` |
+| **22** | Dual-Window Cost Estimation (`24h \| Total`) | **Implemented** | Timestamped 24h buckets in backend, persistent `24h \| Total` topbar toggle across Est. Spend, cards & drawer |
+| **23** | First-Class "Orchestrator" Role | **Implemented** | Gold/amber `orchestrator` role (`run_workflow` / `invoke_subagent`), `13×9` Galaga Carrier, Topology Hub, filters & KPIs |
+| **24** | In-Pane Web Browser for Forgejo & GitHub Links | **Implemented** | `toggle-aux-pane` → `browserView` with `Ctrl/Cmd+Click` external bypass and `app.openLink` fallback |
+| **25** | Hide Floating Composer in Side Pane | **Implemented** | `hideFloatingComposer: True` on `aux_pane` entrypoint in `bin/shield-server.py` |
+| **26** | Parallel Telemetry & Eager Pre-Fetching | *Draft* | Pending scope selection |
+| **27** | "Attach to Chat" Named Context Pills | *Draft* | Pending clarifications |
+| **28** | Custom `.jsonl` Transcript Viewer & Inline Chat Card | *Draft* | Pending scope selection |
 
 ---
 
@@ -226,32 +233,37 @@ The current `.token-row` on cards is a plain 3-column text box (`In`, `Out`, `Ca
 
 ## Idea 06: Unified Desktop & Mobile Card Navigation
 
-- **Status:** Draft (Pending Mobile + Desktop Navigation Sign-Off)
+- **Status:** Implemented
 - **Target Components:**
   - Frontend card interactions, drawer navigation, mobile action sheet & keyboard shortcuts: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
-  - Backend launcher (for Desktop terminal jump): `open_target()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1550-L1587)
+  - Backend launcher & cross-platform clipboard: `open_target()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py) (with Idea 19's `wl-copy` / `xclip` / `pbcopy` fix)
   - Styles: context menu, mobile bottom sheet, focus ring, drawer prev/next & command palette in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
 
-### Context
-Antigravity MCP Apps do not currently expose a native host API to switch the active conversation tab directly. We want a fast, consistent navigation model across **both Desktop and Mobile**.
+### Platform Context (Antigravity v2.35.x)
+Checked against the latest `mcp-app-development` & `conversations` specs:
+- `app.openLink()` only supports `http` / `https` URLs (not `conversation://<id>`).
+- `com.google.antigravity/toggle-aux-pane` only opens `file://` URIs in a `fileView` side-pane tab (used for artifacts in Idea 19, not switching conversations).
+- `app.sendMessage()` can only message the owning conversation or spawn a **new** background one (`target: "new"`, Idea 20).
+- `ConversationService` manages data/state (Pin, Star, Rename, Archive, Delete, Create — Idea 17), not which conversation is focused in the Antigravity UI.
+- **Design Goal:** Ship the fastest possible navigation UX today, structured so a future native `focus-conversation` host capability can be wired in as a 1-line swap.
 
-### Proposed Unified Model (Desktop + Mobile Parity)
+### Implementation Plan (Desktop + Mobile Parity)
 1. **Primary Action (Consistent Everywhere):**
-   - **Desktop Left-Click** & **Mobile Tap** on a card → opens the **Live Follow Drawer** immediately.
+   - **Desktop Left-Click** & **Mobile Tap** on a card (or clicking a Boss Mode topology node) → opens the **Live Follow Drawer** immediately so you can read the live feed, send a follow-up message, open artifacts in the side pane, or manage the conversation without leaving S.H.I.E.L.D.
 2. **Secondary Quick-Actions Menu:**
-   - **Desktop Right-Click** on a card → sleek custom S.H.I.E.L.D. **Context Menu**:
-     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*, *Copy `conversation://<id>`*, *Open in Terminal (`agy --conversation <id>`)*, *Open Project Folder*.
+   - **Desktop Right-Click** on a card → custom dark S.H.I.E.L.D. **Context Menu**:
+     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*
+     - *Copy `conversation://<id>`* (using Idea 19's cross-platform clipboard)
+     - *Open in Terminal (`agy --conversation <id>`)*, *Open Project Folder*
+     - *Pin / Star / Rename / Archive / Delete* (wired to Idea 17 `ConversationService` actions)
    - **Mobile `⋯` button (and/or Long-Press)** on a card → native-feeling **Bottom Action Sheet**:
-     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*, *Copy `conversation://<id>`* (hides Desktop-only host folder/terminal actions).
+     - *Live Follow*, *View Artifacts*, *Forgejo / Run Workflow*, *Copy `conversation://<id>`*, plus *Pin / Star / Rename / Archive / Delete* (hides Desktop-only host folder/terminal actions).
 3. **Fast Drawer Switching (Desktop & Mobile):**
    - **Prev / Next Arrows (`‹` / `›`)** in the drawer header (and optional horizontal swipe on Mobile) to cycle through filtered conversations without closing the drawer.
    - **Desktop Drawer Header Jump Bar:** 1-click `📋 Copy Link` and `⌘ Terminal` buttons.
 4. **Desktop Power-User Layer:**
    - **Hotkeys:** `j/k` or `↑/↓` cards, `Enter` drawer, `a` Artifacts tab, `f` Forgejo tab, `c` copy link, `[ / ]` prev/next conversation in drawer, `/` focus search, `Esc` close.
    - **Command Palette (`Ctrl+K`):** Quick-jump to any conversation, project, skill, or Forgejo workflow.
-
-### Open Questions
-- [ ] Does this unified **Desktop (Left-click Drawer + Right-click Menu + Hotkeys) + Mobile (Tap Drawer + `⋯`/Long-press Bottom Sheet + Prev/Next)** model feel right to lock **Idea 06**?
 
 ---
 
@@ -424,7 +436,7 @@ Currently `shield-server.py` communicates only over MCP `stdio`. Any Android cli
 
 ## Idea 11: Paginated Conversation List (Top 20 + "Show More" Button)
 
-- **Status:** Draft (Pending Clarifications)
+- **Status:** Implemented
 - **Target Components:**
   - Frontend pagination state & list rendering (Desktop & Mobile): `filtered` rendering in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L713) & [L791](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L791), plus `refresh_agents` call ([L1764](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L1764))
   - Button styling: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
@@ -611,3 +623,175 @@ As the number of tracked conversations grows, rendering all cards at once (curre
 1. Update the center `<path>` in `assets/logo.svg` from the current `"A"` glyph to a clean, solid-white (`#ffffff`) vector silhouette of the Antigravity emblem, centered and proportioned to fit cleanly inside the inner navy disc (`viewBox="0 0 64 64"`).
 2. Rebuild the UI bundle (`ui/build.mjs`) so `__SHIELD_LOGO__` updates across Desktop, Mobile, `plugin.json`, and `README.md`.
 3. Verify legibility at 28px (Mobile `.m-emblem`) and 40px (Desktop `.emblem`), and ensure Boss Mode (Idea 15) still swaps to the neutral corporate emblem.
+
+---
+
+## Idea 22: Dual-Window Cost Estimation (`Total` vs. `Last 24h`)
+
+- **Status:** Implemented
+- **Target Components:**
+  - Backend per-entry timestamped cost aggregation: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L2113-L2114) (and `_scan_transcript_full_meta()`)
+  - Global topbar toggle & whole-UI cost rendering: `.controls` / `.m-controls`, `renderProjectCostStrip()`, `renderCard()`, `renderMobileCard()`, `renderDrawer()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Persistent preference (`costWindow`): `${PLUGIN_DATA}` prefs (Idea 18)
+  - Styles: topbar `24h | Total` toggle pill in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Global Topbar Toggle:** Compact **`24h | Total`** toggle switch in the main topbar right next to the **Mobile** button (`.controls` on Desktop, compact pill in `.m-controls` on Mobile), persisted via `${PLUGIN_DATA}` prefs (Idea 18).
+  - **Whole-Interface Scope:** Flipping the toggle switches **every cost display across the entire UI** simultaneously — the **Est. Spend** project strip (`totalCostUsd` / `costByProject` ↔ `last24hCostUsd` / `costByProject24h`), every **conversation card's cost pill** (Desktop & Mobile), and the **Detail Drawer** cost breakdown (with hover tooltips always showing both `24h` and `Total` for context).
+  - **Default:** `24h` (or last saved preference in `${PLUGIN_DATA}`).
+
+### Implementation Plan
+1. **Timestamp-Accurate 24h Bucketing (`bin/shield-server.py`):**
+   - While computing per-entry model costs in `_scan_transcript_full_meta()`, also accumulate `last24hUsd` for entries whose `created_at` timestamp falls within `now - 86400s` (so a multi-day conversation resumed today only attributes today's turns to the 24h window).
+   - Store lightweight `(timestamp, usd)` buckets in the mtime cache (or recompute the 24h rollup cheaply from cached entry buckets on each poll) so the rolling 24h cutoff stays accurate even if a transcript's `mtime` hasn't changed.
+   - Expose `cost.last24hUsd` per conversation, plus `summary.last24hCostUsd` and `summary.costByProject24h` alongside `summary.totalCostUsd` and `summary.costByProject`.
+2. **Global Toggle & Whole-UI Cost Switching (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Add `let costWindow: '24h' | 'total' = '24h';` hydrated from `${PLUGIN_DATA}` prefs (Idea 18) and saved via `set_prefs` on toggle.
+   - Render the **`24h | Total`** toggle switch right next to the **Mobile** button in `.controls` (and `.m-controls` on Mobile).
+   - Update `renderProjectCostStrip()`, `renderCard()`, `renderMobileCard()`, and `renderDrawer()` to read `costWindow` and display the matching `24h` or `Total` USD amount (with `EST. SPEND (24h)` / `EST. SPEND (TOTAL)` label clarity and both values in hover tooltips).
+
+---
+
+## Idea 23: First-Class "Orchestrator" Role Across S.H.I.E.L.D.
+
+- **Status:** Implemented
+- **Target Components:**
+  - Backend role detection: `entityRole` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L1932) (`_scan_transcript_full_meta()`)
+  - Frontend role type, filter, KPI pills & active card badge: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Galaga sprite & Boss Mode topology node: [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts) & [ui/src/topology.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/topology.ts)
+  - Styles: role accent colors & pills in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Detection Rule:** Any non-swarm main conversation that delegates work — either via `run_workflow` (Python workflow orchestration) OR via `invoke_subagent` (spawning sub-agents) — is classified as `entityRole: "orchestrator"`. Precedence order: `swarm` > `orchestrator` > `subagent` > `agent`.
+  - **Accent Color:** **Gold/amber (`#f59e0b`)** everywhere (distinguishing Orchestrator from Swarm violet `#c084fc`, Agent cyan `#38bdf8`, and Sub-Agent indigo `#818cf8`).
+
+### Implementation Plan
+Promote **Orchestrator** to a first-class 4th `entityRole` (`'swarm' | 'orchestrator' | 'agent' | 'subagent'`) everywhere roles appear in S.H.I.E.L.D.:
+1. **Backend Detection (`bin/shield-server.py`):** Detect `run_workflow` tool calls or `invoke_subagent` delegations in non-swarm conversations and set `entityRole: "orchestrator"` (with optional workflow description/phase count).
+2. **Galaga Sprite (`ui/src/galaga.ts`):** Add a distinct 2-frame **`13×9` Command Carrier / Flagship** pixel sprite (plus mini `14×14` SVG icon) in gold/amber (`#f59e0b`) so orchestrators stand apart from Swarms (`15×10` Mothership), Agents (`11×8` Cruiser), and Sub-Agents (`7×6` Drones).
+3. **Boss Mode Topology (`ui/src/topology.ts`):** Render Orchestrators as a distinct **Pipeline / Staged Hub Node** in gold/amber with clean vector icon and connected stage/worker satellites.
+4. **Active Card Pill (Idea 12):** `[ <Orchestrator-svg> ORCHESTRATOR │ ● ACTIVE ]` on Desktop & Mobile cards.
+5. **Role Filter (Idea 13) & KPI Cards (Idea 14):** Add **`Orchestrator`** to the composable Role Filter (`All · Agent · Sub-Agent · Swarm · Orchestrator`) and to the clickable mini-sprite breakdown inside `.stat-card`.
+
+---
+
+## Idea 24: In-Pane Web Browser for Forgejo & GitHub Links (`toggle-aux-pane` → `browserView`)
+
+- **Status:** Implemented
+- **Target Components:**
+  - Frontend link opener: `[data-open-url]` click handler (`app.openLink`) in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L1444) and `toggle-aux-pane` helper ([L1483](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L1483))
+  - Forgejo PR / Issue / Actions run links in `renderCard()`, `renderMobileCard()`, and `renderForgejoDrawerTab()`
+
+### Context
+Previously `com.google.antigravity/toggle-aux-pane` only supported `fileView` (`file://`), forcing all Forgejo PRs, CI logs, Issues, and GitHub links to jump out to an external browser via `app.openLink()`. Antigravity now supports `{"tabType": "browserView", "uri": "https://..."}` directly in a side-pane tab.
+
+### Implementation Plan
+1. **Shared `openWebUrl(url)` Helper (`ui/src/main.ts`):**
+   - Validate `http://` / `https://` scheme.
+   - First invoke `app.request({ method: 'com.google.antigravity/toggle-aux-pane', params: { tabType: 'browserView', uri: url } })`.
+   - If the host returns `{ isError: true }` (e.g., global view with no aux pane) or `-32601` (unsupported host), automatically fall back to `app.openLink({ url })`.
+2. **Route All Web Links Through `openWebUrl()`:**
+   - Replace direct `app.openLink({ url })` calls on `[data-open-url]` buttons (Forgejo repos, PRs, Issues, Actions runs, GitHub repos/Actions) with `openWebUrl(url)`.
+   - Optional power-user tweak: `Ctrl+Click` / `Cmd+Click` (or an `↗ External` icon) can bypass `browserView` and call `app.openLink()` directly if the user explicitly wants an external browser window.
+
+---
+
+## Idea 25: Hide Floating Composer in Side Pane (`hideFloatingComposer: true`)
+
+- **Status:** Implemented
+- **Target Components:**
+  - Entrypoint metadata in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L2458-L2462)
+
+### Problem Statement
+When S.H.I.E.L.D. is open or maximized in `aux_pane`, Antigravity's floating conversation composer overlaps the bottom edge of the dashboard (blocking the Live Follow drawer's reply input and bottom pagination/controls).
+
+### Implementation Plan
+1. In `bin/shield-server.py` (`open_shield` resource/tool `entrypoints`), update the `aux_pane` entry to:
+   ```python
+   {"type": "aux_pane", "title": "S.H.I.E.L.D.", "hideFloatingComposer": True}
+   ```
+2. Verify in maximized and standard `aux_pane` widths that the bottom drawer reply box, Mobile bottom action sheet, and "Show More" button are completely unobstructed.
+
+---
+
+## Idea 26: Parallel Telemetry & Eager Pre-Fetching (24-Call Concurrency Upgrade)
+
+- **Status:** Draft (Pending Scope Selection)
+- **Target Components:**
+  - Frontend polling, Forgejo pre-fetch & live-follow orchestration: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+
+### Context
+Antigravity raised the MCP App in-flight `app.callServerTool()` concurrency limit 6× (from **4 → 24**). Previously, simultaneous telemetry polling, live-feed following, Forgejo details, and `${PLUGIN_DATA}` preference saves could collide or queue.
+
+### Proposed Implementation Plan
+1. **Remove Conservative Serial Throttling (`ui/src/main.ts`):**
+   - Allow telemetry refresh, active Live Follow polling, preference saves (`set_prefs`), and Forgejo detail fetches to run concurrently without blocking each other.
+2. **Eager Forgejo Detail Pre-Fetching (Optional):**
+   - Pre-fetch Forgejo PR/CI/Issue details in parallel for the top visible Forgejo-backed projects (or on card hover) so opening the Forgejo drawer tab is instant with zero loading spinner.
+3. **Parallel Swarm / Sub-Agent Mini-Previews (Optional):**
+   - When following a **Swarm** or **Orchestrator** in the Live Follow Drawer, fetch live tail events for its active child workers in parallel (`Promise.allSettled`) to render a unified multi-agent activity stream.
+
+### Open Questions
+- [ ] Do you want **both** (eager Forgejo pre-fetching + parallel Swarm/Orchestrator worker feed previews), or start with just **parallel Swarm/Orchestrator worker previews**?
+
+---
+
+## Idea 27: "Attach to Chat" Named Context Pills (`app.updateModelContext()`)
+
+- **Status:** Draft (Pending Clarifications)
+- **Target Components:**
+  - Frontend context attachment actions & pill formatting: `renderCard()`, `renderDrawer()`, `renderForgejoDrawerTab()` in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Styles: subtle `📎 Attach` button & attached-state badge in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+
+### Context
+Antigravity now supports `_meta: {"com.google.antigravity/ui": {"label": "..."}}` on text blocks passed to `app.updateModelContext()`, rendering them as clean, human-readable **context pills** on the user's next chat message instead of noisy raw text previews.
+
+### Proposed Implementation Plan
+1. **Context Availability Guard (`ui/src/main.ts`):**
+   - Show the `📎 Attach to Chat` button only when running inside a conversation's `aux_pane` (where `app.updateModelContext` is supported by the host).
+2. **Attachable Targets & Clean Pill Labels:**
+   - **Agent / Conversation Card & Drawer:** Pill label `Agent #<shortId> — <project>` (attaches structured summary: state, role, model, current task, steps, last tool, recent feed tail, and cost).
+   - **Error / Diagnostic Entry:** Pill label `Error: <project> (#<shortId>)` (attaches exact error message + failing tool/step context for instant triage).
+   - **Forgejo Issue / PR / Failing CI Run:** Pill label `Forgejo Issue #<num>` / `Forgejo PR #<num>` / `CI Failed: <workflow>` (attaches title, URL, branch, status, and description).
+3. **Payload Format:**
+   ```ts
+   await app.updateModelContext({
+     content: [{
+       type: 'text',
+       text: formattedMarkdownSummary,
+       _meta: { 'com.google.antigravity/ui': { label: pillLabel } },
+     }],
+   });
+   ```
+   - Show brief toast feedback (`Attached "Forgejo Issue #14" to next chat message`) and allow detaching/replacing cleanly.
+
+### Open Questions
+- [ ] Should `📎 Attach to Chat` live **inside the Drawer** (Agent header, Error log, Forgejo Issue/PR/CI rows) to keep cards uncluttered, or **also directly on Desktop cards**?
+
+---
+
+## Idea 28: Custom `.jsonl` Transcript Viewer (`file` Entrypoint) & Inline Chat Card (`scrollable: false`)
+
+- **Status:** Draft (Pending Scope Selection)
+- **Target Components:**
+  - Entrypoint registration & viewer mode routing: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py#L2458-L2462)
+  - Dedicated lightweight view modes (`?mode=transcript` / inline summary card): [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts) & [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+
+### Context
+Antigravity now supports two new MCP App surfaces:
+1. **`file` entrypoint:** Register a plugin as a custom viewer for specific file extensions (e.g., `.jsonl` transcripts).
+2. **`scrollable: false` inline cards:** Inline chat cards auto-expand cleanly up to `10,000px` with no nested scrollbar.
+
+### Proposed Implementation Plan
+1. **Part A — Custom `.jsonl` Transcript Timeline Viewer (`file` Entrypoint):**
+   - Register a `file` entrypoint for `.jsonl` files (or detect Antigravity `transcript.jsonl` schema, falling back to a clean generic JSONL table/viewer for non-transcript `.jsonl` files).
+   - Render a sleek S.H.I.E.L.D. **Transcript Timeline**: step-by-step turns, collapsible tool calls & args, loaded skills, sub-agent spawns, per-step token/cost badges, and search/filter by tool or error.
+2. **Part B — Non-Scrolling Inline Chat Summary Card (`scrollable: false`):**
+   - When an agent invokes `open_shield` inline in chat (instead of sidebar/aux_pane), configure `scrollable: false` and render a compact, zero-scrollbar **Inline Telemetry & Spend Snapshot** (Active/Standby/Error counts, 24h vs. Total spend, top active agents, and a 1-click button to open the full S.H.I.E.L.D. side pane).
+
+### Open Questions
+- [ ] Do you want **both Part A (`.jsonl` Transcript Timeline Viewer) and Part B (Compact `scrollable: false` Inline Chat Card)**, or prioritize one first?
+
+---
+
+### Platform Constraints Still Unchanged (Verified Dec 2026)
+- **Switching/focusing another conversation tab (`conversation://<id>`):** Still not exposed to MCP Apps (`openLink` is `http`/`https` only; `toggle-aux-pane` is `fileView` + `browserView` only; `ConversationService` manages metadata/state, not UI focus). **Idea 06**'s Drawer + Copy-Link + Terminal-Jump design remains the right approach.
+- **Iframe `localStorage`:** Still ephemeral across reloads — continue persisting all user preferences (Boss Mode, `24h | Total`, view mode, filters) server-side via `${PLUGIN_DATA}` (**Idea 18**).
