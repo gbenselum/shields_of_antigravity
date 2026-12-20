@@ -2149,6 +2149,43 @@
       background: rgba(239, 68, 68, 0.16);
       border-color: #ef4444;
     }
+    .cost-window-toggle {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .cost-window-toggle .cw-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+      font-family: inherit;
+    }
+    .cost-window-toggle .cw-btn:hover {
+      color: var(--text-0);
+    }
+    .cost-window-toggle .cw-btn.active {
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+    }
+    .cost-window-toggle.compact .cw-btn {
+      padding: 3px 6px;
+      font-size: 10px;
+    }
+    .project-cost-empty {
+      font-size: 11px;
+      color: var(--text-2);
+      font-style: italic;
+    }
   </style>
 </head>
 <body>
