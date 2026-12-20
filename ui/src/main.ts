@@ -154,7 +154,7 @@ interface ShieldPrefs {
   bossMode?: boolean;
   autoRefresh?: boolean;
   defaultFilter?: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
-  defaultRoleFilter?: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT';
+  defaultRoleFilter?: 'ALL' | 'SWARM' | 'ORCHESTRATOR' | 'AGENT' | 'SUBAGENT';
   costWindow?: '24h' | 'total';
 }
 
@@ -209,7 +209,7 @@ interface FeedEvent {
 
 let currentData: TelemetryPayload | null = null;
 let selectedFilter: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR' = 'ALL';
-let selectedRoleFilter: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT' = 'ALL';
+let selectedRoleFilter: 'ALL' | 'SWARM' | 'ORCHESTRATOR' | 'AGENT' | 'SUBAGENT' = 'ALL';
 let selectedProjectFilter = '';
 let searchQuery = '';
 let autoRefresh = true;
@@ -275,7 +275,7 @@ function hydratePrefs(prefs?: ShieldPrefs): void {
   if (prefs.defaultFilter && ['ALL', 'ACTIVE', 'STANDBY', 'IDLE', 'ERROR'].includes(prefs.defaultFilter)) {
     selectedFilter = prefs.defaultFilter;
   }
-  if (prefs.defaultRoleFilter && ['ALL', 'SWARM', 'AGENT', 'SUBAGENT'].includes(prefs.defaultRoleFilter)) {
+  if (prefs.defaultRoleFilter && ['ALL', 'SWARM', 'ORCHESTRATOR', 'AGENT', 'SUBAGENT'].includes(prefs.defaultRoleFilter)) {
     selectedRoleFilter = prefs.defaultRoleFilter;
   }
   if (prefs.costWindow === '24h' || prefs.costWindow === 'total') {
@@ -482,6 +482,9 @@ function renderCorpRoleSvg(role: EntityRole): string {
   if (role === 'swarm') {
     return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/><circle cx="12" cy="12" r="3" fill="#c084fc" stroke="none"/></svg>`;
   }
+  if (role === 'orchestrator') {
+    return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 22 12 12 22 2 12 12 2"/><circle cx="12" cy="12" r="3" fill="#f59e0b" stroke="none"/></svg>`;
+  }
   if (role === 'subagent') {
     return `<svg class="role-mini-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><circle cx="19" cy="5" r="2"/><line x1="14.8" y1="9.2" x2="17.5" y2="6.5"/></svg>`;
   }
@@ -610,10 +613,17 @@ function renderAgentAndSkillBadges(agent: AgentInfo, compact = false, full = fal
 }
 
 function resolveEntityRole(agent: AgentInfo): EntityRole {
-  if (agent.entityRole === 'swarm' || agent.entityRole === 'subagent' || agent.entityRole === 'agent') {
+  if (
+    agent.entityRole === 'swarm' ||
+    agent.entityRole === 'orchestrator' ||
+    agent.entityRole === 'subagent' ||
+    agent.entityRole === 'agent'
+  ) {
     return agent.entityRole;
   }
-  return agent.isSwarm ? 'swarm' : 'agent';
+  if (agent.isSwarm) return 'swarm';
+  if (agent.subagents && agent.subagents.length > 0) return 'orchestrator';
+  return 'agent';
 }
 
 function renderStateBadge(agent: AgentInfo, mobile = false): string {
@@ -621,7 +631,14 @@ function renderStateBadge(agent: AgentInfo, mobile = false): string {
   const mCls = mobile ? ' m-state' : '';
   if (agent.state === 'ACTIVE') {
     const role = resolveEntityRole(agent);
-    const roleLabel = role === 'swarm' ? 'SWARM' : role === 'subagent' ? 'SUB-AGENT' : 'AGENT';
+    const roleLabel =
+      role === 'swarm'
+        ? 'SWARM'
+        : role === 'orchestrator'
+          ? 'ORCHESTRATOR'
+          : role === 'subagent'
+            ? 'SUB-AGENT'
+            : 'AGENT';
     const miniSvg = renderRoleBadgeIcon(role, agent.subagentType || '');
     return `
       <div class="state-badge${mCls} ACTIVE compound" title="${esc(roleLabel)} · Active">
@@ -921,12 +938,14 @@ function render(): void {
     AGENT: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'agent').length,
     SUBAGENT: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'subagent').length,
     SWARM: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'swarm').length,
+    ORCHESTRATOR: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'orchestrator').length,
   };
   const roleFilterDefs: Array<{ key: typeof selectedRoleFilter; label: string; cls: string; count: number }> = [
     { key: 'ALL', label: 'All Roles', cls: 'role-all', count: roleTabCounts.ALL },
     { key: 'AGENT', label: 'Agent', cls: 'role-agent', count: roleTabCounts.AGENT },
     { key: 'SUBAGENT', label: 'Sub-Agent', cls: 'role-subagent', count: roleTabCounts.SUBAGENT },
     { key: 'SWARM', label: 'Swarm', cls: 'role-swarm', count: roleTabCounts.SWARM },
+    { key: 'ORCHESTRATOR', label: 'Orchestrator', cls: 'role-orchestrator', count: roleTabCounts.ORCHESTRATOR },
   ];
 
   if (mobile) {
@@ -993,11 +1012,11 @@ function render(): void {
       ${renderDrawer(true)}
     `;
   } else {
-    const roleCounts: Record<'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR', { swarm: number; agent: number; subagent: number }> = {
-      ACTIVE: { swarm: 0, agent: 0, subagent: 0 },
-      STANDBY: { swarm: 0, agent: 0, subagent: 0 },
-      IDLE: { swarm: 0, agent: 0, subagent: 0 },
-      ERROR: { swarm: 0, agent: 0, subagent: 0 },
+    const roleCounts: Record<'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR', { swarm: number; orchestrator: number; agent: number; subagent: number }> = {
+      ACTIVE: { swarm: 0, orchestrator: 0, agent: 0, subagent: 0 },
+      STANDBY: { swarm: 0, orchestrator: 0, agent: 0, subagent: 0 },
+      IDLE: { swarm: 0, orchestrator: 0, agent: 0, subagent: 0 },
+      ERROR: { swarm: 0, orchestrator: 0, agent: 0, subagent: 0 },
     };
     for (const a of agents) {
       const bucket = roleCounts[a.state];
@@ -1008,8 +1027,9 @@ function render(): void {
 
     const renderStatRolePills = (st: 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR'): string => {
       const c = roleCounts[st];
-      const items: Array<{ role: 'SWARM' | 'AGENT' | 'SUBAGENT'; key: EntityRole; count: number; label: string }> = [
+      const items: Array<{ role: 'SWARM' | 'ORCHESTRATOR' | 'AGENT' | 'SUBAGENT'; key: EntityRole; count: number; label: string }> = [
         { role: 'SWARM', key: 'swarm', count: c.swarm, label: c.swarm === 1 ? '1 Swarm' : `${c.swarm} Swarms` },
+        { role: 'ORCHESTRATOR', key: 'orchestrator', count: c.orchestrator, label: c.orchestrator === 1 ? '1 Orchestrator' : `${c.orchestrator} Orchestrators` },
         { role: 'AGENT', key: 'agent', count: c.agent, label: c.agent === 1 ? '1 Agent' : `${c.agent} Agents` },
         { role: 'SUBAGENT', key: 'subagent', count: c.subagent, label: c.subagent === 1 ? '1 Sub-Agent' : `${c.subagent} Sub-Agents` },
       ];

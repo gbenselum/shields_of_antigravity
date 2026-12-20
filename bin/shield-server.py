@@ -1588,6 +1588,7 @@ def _scan_transcript_full_meta(
     subagents: List[Dict[str, str]] = []
     seen_sub_keys: set = set()
     is_swarm = False
+    is_workflow = False
     swarm_workers: set = set()
     lead_model = ""
     total_in = 0
@@ -1665,6 +1666,8 @@ def _scan_transcript_full_meta(
                                     aname = m_ag.group(1).strip()
                                     if aname and aname not in custom_agents:
                                         custom_agents.append(aname)
+                    elif tname == "run_workflow":
+                        is_workflow = True
                     elif tname == "define_subagent":
                         aname = _strip_quotes(args.get("Name", "")).strip()
                         if aname and aname not in custom_agents:
@@ -1688,6 +1691,7 @@ def _scan_transcript_full_meta(
         "customAgents": custom_agents,
         "subagents": subagents,
         "isSwarm": is_swarm,
+        "isWorkflow": is_workflow,
         "swarmWorkerCount": len(swarm_workers),
         "leadModel": lead_model,
         "tokens": {"input": total_in, "output": total_out, "cached": total_cached},
@@ -1946,8 +1950,11 @@ def _inspect_conversation(
 
     parent_cid, db_agent_name = (conv_parents or {}).get(conv_id, ("", ""))
     is_swarm = bool(full_meta.get("isSwarm"))
+    is_orchestrator = (not is_swarm) and (not parent_cid) and (bool(full_meta.get("isWorkflow")) or len(full_meta.get("subagents") or []) > 0)
     if is_swarm:
         entity_role = "swarm"
+    elif is_orchestrator:
+        entity_role = "orchestrator"
     elif parent_cid:
         entity_role = "subagent"
     else:
@@ -1983,6 +1990,7 @@ def _inspect_conversation(
         "model": final_model,
         "leadModel": full_meta.get("leadModel") or final_model,
         "isSwarm": is_swarm,
+        "isWorkflow": bool(full_meta.get("isWorkflow")),
         "swarmWorkerCount": int(full_meta.get("swarmWorkerCount") or 0),
         "skills": full_meta.get("skills") or [],
         "customAgents": full_meta.get("customAgents") or [],
