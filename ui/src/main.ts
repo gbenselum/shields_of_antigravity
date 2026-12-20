@@ -259,6 +259,12 @@ let newConvPrompt = '';
 let newConvTitle = '';
 let newConvModel: 'flash' | 'pro' | 'flash_lite' = 'flash';
 let newConvBusy = false;
+let lastFilteredIds: string[] = [];
+let focusedCardIndex = -1;
+let contextMenuState: { agentId: string; x: number; y: number; mobile: boolean } | null = null;
+let showCmdPalette = false;
+let cmdPaletteQuery = '';
+let cmdPaletteIndex = 0;
 
 function hydratePrefs(prefs?: ShieldPrefs): void {
   if (prefsHydrated || !prefs) return;
@@ -677,7 +683,10 @@ function renderMobileCard(agent: AgentInfo): string {
     <article class="m-card state-${esc(agent.state)}" data-mobile-agent-id="${esc(agent.id)}" role="button" tabindex="0">
       <div class="m-card-top">
         ${renderStateBadge(agent, true)}
-        <span class="m-age">${formatAge(agent.ageSeconds)}</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="m-age">${formatAge(agent.ageSeconds)}</span>
+          <button class="m-more-btn" data-mobile-sheet-id="${esc(agent.id)}" aria-label="More actions" title="More actions">⋯</button>
+        </div>
       </div>
       <div class="m-conv-name">${esc(convName)}</div>
       ${renderAgentAndSkillBadges(agent, true)}
@@ -734,8 +743,9 @@ function renderCard(agent: AgentInfo): string {
     ? `<button class="forge-count-btn" data-open-forgejo="${esc(agent.id)}" title="${forge!.openIssues} open issue(s)">${__ISSUE_ICON__ || '●'}<span>${forge!.openIssues}</span></button>`
     : '';
 
+  const focusedCls = lastFilteredIds[focusedCardIndex] === agent.id ? ' card-focused' : '';
   return `
-    <article class="agent-card state-${esc(agent.state)}" data-agent-id="${esc(agent.id)}" title="Double-click to follow agent">
+    <article class="agent-card state-${esc(agent.state)}${focusedCls}" data-agent-id="${esc(agent.id)}" title="Click to follow · Right-click for actions">
       <div class="card-head">
         <div class="project-wrap">
           <div class="project-badge" title="${esc(agent.project)}">
@@ -776,6 +786,110 @@ function renderCard(agent: AgentInfo): string {
         </div>
       </div>
     </article>
+  `;
+}
+
+function renderContextMenuOrSheet(): string {
+  if (!contextMenuState || !currentData) return '';
+  const agent = currentData.agents.find((a) => a.id === contextMenuState?.agentId);
+  if (!agent) return '';
+  const isForgejo = agent.forge?.provider === 'forgejo';
+  const items: Array<{ action: string; label: string; danger?: boolean; hideMobile?: boolean; show?: boolean }> = [
+    { action: 'follow', label: '▶ Live Follow' },
+    { action: 'artifacts', label: `✦ View Artifacts (${agent.artifactCount ?? agent.artifacts?.length ?? 0})` },
+    { action: 'forgejo', label: '🦊 Forgejo / Run Workflow', show: isForgejo },
+    { action: 'copy', label: '📋 Copy conversation:// link' },
+    { action: 'terminal', label: '⌘ Open in Terminal', hideMobile: true },
+    { action: 'folder', label: '📁 Open Project Folder', hideMobile: true, show: Boolean(agent.projectPath) },
+    { action: 'pin', label: agent.pinned ? '📌 Unpin Conversation' : '📌 Pin Conversation' },
+    { action: 'star', label: agent.starred ? '★ Unstar Conversation' : '☆ Star Conversation' },
+    { action: 'rename', label: '✎ Rename Conversation' },
+    { action: 'archive', label: '🗄 Archive Conversation' },
+    { action: 'delete', label: confirmDeleteId === agent.id ? '⚠ Confirm Delete?' : '🗑 Delete Conversation', danger: true },
+  ].filter((it) => it.show !== false && (!contextMenuState?.mobile || !it.hideMobile));
+
+  if (contextMenuState.mobile) {
+    return `
+      <div class="sheet-backdrop" id="ctxBackdrop">
+        <div class="bottom-sheet" role="menu">
+          <div class="bottom-sheet-head">
+            <span>${esc(getConversationName(agent))}</span>
+            <button class="btn m-icon-btn" id="closeCtxBtn" aria-label="Close">✕</button>
+          </div>
+          ${items.map((it) => `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-ctx-action="${it.action}" data-ctx-id="${esc(agent.id)}">${esc(it.label)}</button>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const maxX = Math.max(12, window.innerWidth - 248);
+  const maxY = Math.max(12, window.innerHeight - items.length * 34 - 24);
+  const left = Math.min(contextMenuState.x, maxX);
+  const top = Math.min(contextMenuState.y, maxY);
+  return `
+    <div class="ctx-backdrop" id="ctxBackdrop">
+      <div class="ctx-menu" role="menu" style="left:${left}px;top:${top}px">
+        ${items.map((it) => `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-ctx-action="${it.action}" data-ctx-id="${esc(agent.id)}">${esc(it.label)}</button>`).join('')}
+      </div>
+    </div>
+  `;
+}
+
+interface CmdItem {
+  kind: 'conv' | 'project' | 'action';
+  id: string;
+  label: string;
+  sub: string;
+}
+
+function getCmdPaletteItems(): CmdItem[] {
+  const q = cmdPaletteQuery.trim().toLowerCase();
+  const out: CmdItem[] = [];
+  const actions: CmdItem[] = [
+    { kind: 'action', id: 'new_conv', label: '+ Start New Conversation', sub: 'Action' },
+    { kind: 'action', id: 'toggle_boss', label: bossMode ? 'Disable Boss Mode (Galaga)' : 'Enable Boss Mode (Topology)', sub: 'Action' },
+    { kind: 'action', id: 'toggle_cost', label: costWindow === '24h' ? 'Switch Cost Window → Total' : 'Switch Cost Window → Last 24h', sub: 'Action' },
+    { kind: 'action', id: 'refresh', label: '↻ Refresh Telemetry Now', sub: 'Action' },
+  ];
+  for (const act of actions) {
+    if (!q || act.label.toLowerCase().includes(q)) out.push(act);
+  }
+  const agents = currentData?.agents || [];
+  const seenProjects = new Set<string>();
+  for (const a of agents) {
+    const title = getConversationName(a);
+    const hay = `${title} ${a.project} ${(a.skills || []).join(' ')} ${a.model} ${a.id}`.toLowerCase();
+    if (!q || hay.includes(q)) {
+      out.push({ kind: 'conv', id: a.id, label: title, sub: `${a.project} · ${a.state}` });
+    }
+    if (a.project && !seenProjects.has(a.project)) {
+      seenProjects.add(a.project);
+      if (!q || a.project.toLowerCase().includes(q)) {
+        out.push({ kind: 'project', id: a.project, label: `Filter project: ${a.project}`, sub: 'Project' });
+      }
+    }
+  }
+  return out.slice(0, 14);
+}
+
+function renderCmdPalette(): string {
+  if (!showCmdPalette) return '';
+  const items = getCmdPaletteItems();
+  if (cmdPaletteIndex >= items.length) cmdPaletteIndex = Math.max(0, items.length - 1);
+  return `
+    <div class="drawer-backdrop" id="cmdPaletteBackdrop" style="z-index:1200;align-items:flex-start;justify-content:center;padding-top:10vh">
+      <div class="cmd-palette" role="dialog" aria-label="Command Palette">
+        <input class="cmd-input" id="cmdPaletteInput" type="text" placeholder="Jump to conversation, project, skill, or action… (Esc to close)" value="${esc(cmdPaletteQuery)}" />
+        <div class="cmd-list">
+          ${items.length > 0 ? items.map((it, i) => `
+            <button class="cmd-item ${i === cmdPaletteIndex ? 'active' : ''}" data-cmd-idx="${i}">
+              <span class="cmd-label">${esc(it.label)}</span>
+              <span class="cmd-sub">${esc(it.sub)}</span>
+            </button>
+          `).join('') : `<div class="empty" style="padding:16px">No matching commands or conversations.</div>`}
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -933,6 +1047,10 @@ function render(): void {
     if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
     return true;
   });
+  lastFilteredIds = filtered.map((a) => a.id);
+  if (focusedCardIndex >= lastFilteredIds.length) {
+    focusedCardIndex = lastFilteredIds.length - 1;
+  }
   const roleTabCounts = {
     ALL: roleBaseAgents.length,
     AGENT: roleBaseAgents.filter((a) => resolveEntityRole(a) === 'agent').length,
@@ -1008,6 +1126,8 @@ function render(): void {
         </main>
         ${renderShowMore(currentData)}
         ${renderNewConvModal()}
+        ${renderContextMenuOrSheet()}
+        ${renderCmdPalette()}
       </div>
       ${renderDrawer(true)}
     `;
@@ -1135,6 +1255,8 @@ function render(): void {
         </main>
         ${renderShowMore(currentData)}
         ${renderNewConvModal()}
+        ${renderContextMenuOrSheet()}
+        ${renderCmdPalette()}
       </div>
       ${renderDrawer(false)}
     `;
@@ -1291,8 +1413,57 @@ function render(): void {
     render();
   });
 
-  document.querySelectorAll('[data-mobile-agent-id]').forEach((el) => {
-    el.addEventListener('click', () => {
+  document.querySelectorAll('[data-mobile-sheet-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-mobile-sheet-id');
+      if (id) {
+        contextMenuState = { agentId: id, x: 0, y: 0, mobile: true };
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mobile-agent-id]').forEach((el) => {
+    let pressTimer: number | null = null;
+    let longPressed = false;
+    el.addEventListener('touchstart', () => {
+      longPressed = false;
+      pressTimer = window.setTimeout(() => {
+        const id = el.getAttribute('data-mobile-agent-id');
+        if (id) {
+          longPressed = true;
+          contextMenuState = { agentId: id, x: 0, y: 0, mobile: true };
+          render();
+        }
+      }, 480);
+    }, { passive: true });
+    el.addEventListener('touchend', () => {
+      if (pressTimer !== null) {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    });
+    el.addEventListener('touchmove', () => {
+      if (pressTimer !== null) {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    }, { passive: true });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const id = el.getAttribute('data-mobile-agent-id');
+      if (id) {
+        contextMenuState = { agentId: id, x: 0, y: 0, mobile: true };
+        render();
+      }
+    });
+    el.addEventListener('click', (e) => {
+      if (longPressed) {
+        longPressed = false;
+        return;
+      }
+      if ((e.target as HTMLElement | null)?.closest('button, a')) return;
       const id = el.getAttribute('data-mobile-agent-id');
       if (id) {
         drawerTab = 'feed';
@@ -1301,13 +1472,131 @@ function render(): void {
     });
   });
 
-  document.querySelectorAll('[data-agent-id]').forEach((el) => {
-    el.addEventListener('dblclick', () => {
+  document.querySelectorAll<HTMLElement>('[data-agent-id]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement | null)?.closest('button, a, input, select, textarea')) return;
       const id = el.getAttribute('data-agent-id');
       if (id) {
+        focusedCardIndex = lastFilteredIds.indexOf(id);
         drawerTab = 'feed';
         void openFollow(id, false);
       }
+    });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const id = el.getAttribute('data-agent-id');
+      if (id) {
+        focusedCardIndex = lastFilteredIds.indexOf(id);
+        contextMenuState = { agentId: id, x: e.clientX, y: e.clientY, mobile: false };
+        render();
+      }
+    });
+  });
+
+  document.getElementById('ctxBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      contextMenuState = null;
+      render();
+    }
+  });
+  document.getElementById('closeCtxBtn')?.addEventListener('click', () => {
+    contextMenuState = null;
+    render();
+  });
+  document.querySelectorAll<HTMLElement>('[data-ctx-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.getAttribute('data-ctx-action') || '';
+      const cid = btn.getAttribute('data-ctx-id') || '';
+      const agent = currentData?.agents.find((a) => a.id === cid);
+      if (!cid || !agent) return;
+      if (action === 'delete' && confirmDeleteId !== cid) {
+        confirmDeleteId = cid;
+        render();
+        return;
+      }
+      contextMenuState = null;
+      if (action === 'follow') {
+        drawerTab = 'feed';
+        void openFollow(cid, false);
+      } else if (action === 'artifacts') {
+        drawerTab = 'artifacts';
+        void openFollow(cid, false);
+      } else if (action === 'forgejo') {
+        drawerTab = 'forgejo';
+        void openFollow(cid, false);
+        void loadForgejoDetails(agent);
+      } else if (action === 'copy') {
+        void openFollow(cid, false, 'open_conversation');
+      } else if (action === 'terminal') {
+        void openFollow(cid, false, 'open_terminal');
+      } else if (action === 'folder') {
+        void openFollow(cid, true);
+      } else if (action === 'pin') {
+        void app.callServerTool({ name: 'pin_conversation', arguments: { conversationId: cid, pinned: !agent.pinned } }).then(() => refreshNow());
+      } else if (action === 'star') {
+        void app.callServerTool({ name: 'star_conversation', arguments: { conversationId: cid, starred: !agent.starred } }).then(() => refreshNow());
+      } else if (action === 'rename') {
+        followingAgentId = cid;
+        drawerTab = 'feed';
+        renamingConvId = cid;
+        renameDraft = getConversationName(agent);
+        render();
+        (document.getElementById('renameConvInput') as HTMLInputElement | null)?.focus();
+      } else if (action === 'archive') {
+        if (followingAgentId === cid) followingAgentId = null;
+        void app.callServerTool({ name: 'archive_conversation', arguments: { conversationId: cid, archived: true } }).then(() => refreshNow());
+      } else if (action === 'delete') {
+        confirmDeleteId = null;
+        if (followingAgentId === cid) followingAgentId = null;
+        void app.callServerTool({ name: 'delete_conversation', arguments: { conversationId: cid } }).then(() => refreshNow());
+      }
+    });
+  });
+
+  document.getElementById('drawerPrevBtn')?.addEventListener('click', () => cycleDrawer(-1));
+  document.getElementById('drawerNextBtn')?.addEventListener('click', () => cycleDrawer(1));
+
+  document.getElementById('cmdPaletteBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      showCmdPalette = false;
+      render();
+    }
+  });
+  const cmdInput = document.getElementById('cmdPaletteInput') as HTMLInputElement | null;
+  if (cmdInput) {
+    cmdInput.addEventListener('input', () => {
+      cmdPaletteQuery = cmdInput.value;
+      cmdPaletteIndex = 0;
+      render();
+      const nextEl = document.getElementById('cmdPaletteInput') as HTMLInputElement | null;
+      if (nextEl) {
+        nextEl.focus();
+        nextEl.setSelectionRange(cmdPaletteQuery.length, cmdPaletteQuery.length);
+      }
+    });
+    cmdInput.addEventListener('keydown', (e) => {
+      const items = getCmdPaletteItems();
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        cmdPaletteIndex = items.length ? (cmdPaletteIndex + 1) % items.length : 0;
+        render();
+        (document.getElementById('cmdPaletteInput') as HTMLInputElement | null)?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        cmdPaletteIndex = items.length ? (cmdPaletteIndex - 1 + items.length) % items.length : 0;
+        render();
+        (document.getElementById('cmdPaletteInput') as HTMLInputElement | null)?.focus();
+      } else if (e.key === 'Enter' && items[cmdPaletteIndex]) {
+        e.preventDefault();
+        executeCmdPaletteItem(items[cmdPaletteIndex]);
+      }
+    });
+  }
+  document.querySelectorAll<HTMLElement>('[data-cmd-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-cmd-idx'));
+      const item = getCmdPaletteItems()[idx];
+      if (item) executeCmdPaletteItem(item);
     });
   });
 
@@ -2089,7 +2378,11 @@ function renderDrawer(mobile = false): string {
               ${renderAgentAndSkillBadges(agent, true, true)}
               ${followToast ? `<div class="toast" style="margin-top:6px">${esc(followToast)}</div>` : ''}
             </div>
-            <button class="btn m-icon-btn" id="closeDrawer" aria-label="Close">✕</button>
+            <div style="display:flex;align-items:center;gap:4px">
+              <button class="btn m-icon-btn" id="drawerPrevBtn" title="Previous conversation ([)" aria-label="Previous">‹</button>
+              <button class="btn m-icon-btn" id="drawerNextBtn" title="Next conversation (])" aria-label="Next">›</button>
+              <button class="btn m-icon-btn" id="closeDrawer" aria-label="Close">✕</button>
+            </div>
           </div>
           <div class="drawer-actions m-drawer-tabs">
             <button class="btn m-tab-btn ${drawerTab === 'feed' ? 'active' : ''}" id="drawerTabFeed">Activity</button>
@@ -2119,10 +2412,15 @@ function renderDrawer(mobile = false): string {
             <div class="timestamp" style="margin-top:4px">conversation://${esc(agent.id)}</div>
             ${followToast ? `<div class="toast" style="margin-top:4px">${esc(followToast)}</div>` : ''}
           </div>
-          <button class="btn" id="closeDrawer">✕</button>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button class="btn" id="drawerPrevBtn" title="Previous conversation ([)" aria-label="Previous">‹</button>
+            <button class="btn" id="drawerNextBtn" title="Next conversation (])" aria-label="Next">›</button>
+            <button class="btn" id="closeDrawer" title="Close (Esc)">✕</button>
+          </div>
         </div>
         <div class="drawer-actions">
-          <button class="btn active" id="gotoConvBtn">📋 Copy Conversation ID</button>
+          <button class="btn active" id="gotoConvBtn">📋 Copy Link</button>
+          <button class="btn" id="openTermBtn" title="Open conversation in terminal">⌘ Terminal</button>
           ${agent.projectPath ? `<button class="btn" id="openFolderBtn">📁 Project Folder</button>` : ''}
           ${forgeUrl ? `<button class="btn ${isForgejo ? 'forgejo-btn' : ''}" data-open-url="${esc(forgeUrl)}">${forgeLabel}</button>` : ''}
           <button class="btn ${agent.pinned ? 'active' : ''}" id="pinConvBtn" title="${agent.pinned ? 'Unpin' : 'Pin'}">${agent.pinned ? '📌 Pinned' : '📌 Pin'}</button>
@@ -2395,6 +2693,157 @@ window.addEventListener('resize', () => {
       render();
     }
   }, 150);
+});
+
+function cycleDrawer(delta: number): void {
+  if (!followingAgentId || lastFilteredIds.length === 0) return;
+  const idx = lastFilteredIds.indexOf(followingAgentId);
+  const nextIdx = idx < 0 ? 0 : (idx + delta + lastFilteredIds.length) % lastFilteredIds.length;
+  const nextId = lastFilteredIds[nextIdx];
+  if (nextId && nextId !== followingAgentId) {
+    focusedCardIndex = nextIdx;
+    activeArtifact = null;
+    artifactImageZoomed = false;
+    void openFollow(nextId, false);
+    const nextAgent = currentData?.agents.find((a) => a.id === nextId);
+    if (drawerTab === 'forgejo' && nextAgent?.forge?.provider === 'forgejo') {
+      void loadForgejoDetails(nextAgent);
+    }
+  }
+}
+
+function executeCmdPaletteItem(item: CmdItem): void {
+  showCmdPalette = false;
+  cmdPaletteQuery = '';
+  if (item.kind === 'conv') {
+    drawerTab = 'feed';
+    void openFollow(item.id, false);
+  } else if (item.kind === 'project') {
+    selectedProjectFilter = selectedProjectFilter === item.id ? '' : item.id;
+    render();
+  } else if (item.kind === 'action') {
+    if (item.id === 'new_conv') {
+      newConvTitle = '';
+      newConvPrompt = '';
+      showNewConvModal = true;
+      render();
+      (document.getElementById('newConvPromptInput') as HTMLTextAreaElement | null)?.focus();
+    } else if (item.id === 'toggle_boss') {
+      activeVisualizer.destroy();
+      bossMode = !bossMode;
+      activeVisualizer = bossMode ? topology : galaga;
+      savePrefs({ bossMode });
+      render();
+    } else if (item.id === 'toggle_cost') {
+      costWindow = costWindow === '24h' ? 'total' : '24h';
+      savePrefs({ costWindow });
+      render();
+    } else if (item.id === 'refresh') {
+      void refreshNow();
+    }
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    showCmdPalette = !showCmdPalette;
+    cmdPaletteQuery = '';
+    cmdPaletteIndex = 0;
+    contextMenuState = null;
+    render();
+    if (showCmdPalette) {
+      (document.getElementById('cmdPaletteInput') as HTMLInputElement | null)?.focus();
+    }
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    if (showCmdPalette) {
+      showCmdPalette = false;
+      render();
+      return;
+    }
+    if (contextMenuState) {
+      contextMenuState = null;
+      render();
+      return;
+    }
+    if (showNewConvModal) {
+      showNewConvModal = false;
+      render();
+      return;
+    }
+    if (followingAgentId) {
+      followingAgentId = null;
+      activeArtifact = null;
+      artifactImageZoomed = false;
+      render();
+      return;
+    }
+    return;
+  }
+
+  const tag = ((e.target as HTMLElement | null)?.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (showCmdPalette || showNewConvModal || contextMenuState) return;
+
+  if (e.key === '/') {
+    e.preventDefault();
+    (document.getElementById('searchInput') as HTMLInputElement | null)?.focus();
+    return;
+  }
+
+  if (followingAgentId) {
+    if (e.key === '[') {
+      e.preventDefault();
+      cycleDrawer(-1);
+      return;
+    }
+    if (e.key === ']') {
+      e.preventDefault();
+      cycleDrawer(1);
+      return;
+    }
+  }
+
+  if ((e.key === 'j' || e.key === 'ArrowDown') && !followingAgentId && lastFilteredIds.length > 0) {
+    e.preventDefault();
+    focusedCardIndex = (focusedCardIndex + 1) % lastFilteredIds.length;
+    render();
+    document.querySelector(`[data-agent-id="${lastFilteredIds[focusedCardIndex]}"]`)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  if ((e.key === 'k' || e.key === 'ArrowUp') && !followingAgentId && lastFilteredIds.length > 0) {
+    e.preventDefault();
+    focusedCardIndex = focusedCardIndex <= 0 ? lastFilteredIds.length - 1 : focusedCardIndex - 1;
+    render();
+    document.querySelector(`[data-agent-id="${lastFilteredIds[focusedCardIndex]}"]`)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+
+  const targetId = followingAgentId || lastFilteredIds[focusedCardIndex];
+  if (!targetId) return;
+  const targetAgent = currentData?.agents.find((a) => a.id === targetId);
+  if (!targetAgent) return;
+
+  if (e.key === 'Enter' && !followingAgentId) {
+    e.preventDefault();
+    drawerTab = 'feed';
+    void openFollow(targetId, false);
+  } else if (e.key === 'a') {
+    e.preventDefault();
+    drawerTab = 'artifacts';
+    void openFollow(targetId, false);
+  } else if (e.key === 'f' && targetAgent.forge?.provider === 'forgejo') {
+    e.preventDefault();
+    drawerTab = 'forgejo';
+    void openFollow(targetId, false);
+    void loadForgejoDetails(targetAgent);
+  } else if (e.key === 'c') {
+    e.preventDefault();
+    void openFollow(targetId, false, 'open_conversation');
+  }
 });
 
 document.addEventListener('visibilitychange', () => {
