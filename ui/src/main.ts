@@ -95,6 +95,11 @@ interface CostInfo {
   outputUsd: number;
   cachedUsd: number;
   cacheSavingsUsd: number;
+  last24hUsd?: number;
+  last24hInputUsd?: number;
+  last24hOutputUsd?: number;
+  last24hCachedUsd?: number;
+  last24hCacheSavingsUsd?: number;
   pricingMatched: boolean;
   rateLabel?: string;
 }
@@ -102,6 +107,8 @@ interface CostInfo {
 interface ProjectCostSummary {
   project: string;
   totalUsd: number;
+  last24hUsd?: number;
+  allTimeUsd?: number;
   conversationCount: number;
   hasUnmatched?: boolean;
 }
@@ -148,6 +155,7 @@ interface ShieldPrefs {
   autoRefresh?: boolean;
   defaultFilter?: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR';
   defaultRoleFilter?: 'ALL' | 'SWARM' | 'AGENT' | 'SUBAGENT';
+  costWindow?: '24h' | 'total';
 }
 
 interface TelemetryPayload {
@@ -162,7 +170,9 @@ interface TelemetryPayload {
     idle: number;
     error: number;
     totalCostUsd?: number;
+    last24hCostUsd?: number;
     costByProject?: ProjectCostSummary[];
+    costByProject24h?: ProjectCostSummary[];
   };
   forgejo?: {
     configured: boolean;
@@ -238,6 +248,7 @@ let dispatchInputs: Record<string, string> = {};
 let viewModeOverride: 'auto' | 'mobile' | 'desktop' = 'auto';
 let lastDetectedMobile = false;
 let bossMode = false;
+let costWindow: '24h' | 'total' = '24h';
 let prefsHydrated = false;
 let fetchLimit = 20;
 let confirmDeleteId: string | null = null;
@@ -266,6 +277,9 @@ function hydratePrefs(prefs?: ShieldPrefs): void {
   }
   if (prefs.defaultRoleFilter && ['ALL', 'SWARM', 'AGENT', 'SUBAGENT'].includes(prefs.defaultRoleFilter)) {
     selectedRoleFilter = prefs.defaultRoleFilter;
+  }
+  if (prefs.costWindow === '24h' || prefs.costWindow === 'total') {
+    costWindow = prefs.costWindow;
   }
 }
 
@@ -376,9 +390,15 @@ function renderTokenMeter(agent: AgentInfo, detailed = false): string {
 
   const cost = agent.cost;
   const matched = Boolean(cost?.pricingMatched);
-  const costText = matched ? formatUsd(cost?.totalUsd) : 'N/A';
+  const is24h = costWindow === '24h';
+  const activeUsd = is24h ? (cost?.last24hUsd ?? cost?.totalUsd ?? 0) : (cost?.totalUsd ?? 0);
+  const activeInUsd = is24h ? (cost?.last24hInputUsd ?? cost?.inputUsd ?? 0) : (cost?.inputUsd ?? 0);
+  const activeOutUsd = is24h ? (cost?.last24hOutputUsd ?? cost?.outputUsd ?? 0) : (cost?.outputUsd ?? 0);
+  const activeCacheUsd = is24h ? (cost?.last24hCachedUsd ?? cost?.cachedUsd ?? 0) : (cost?.cachedUsd ?? 0);
+  const activeSaveUsd = is24h ? (cost?.last24hCacheSavingsUsd ?? cost?.cacheSavingsUsd ?? 0) : (cost?.cacheSavingsUsd ?? 0);
+  const costText = matched ? formatUsd(activeUsd) : 'N/A';
   const costTooltip = matched
-    ? `Estimated Google AI Studio cost (${cost?.rateLabel || agent.model}): In $${(cost?.inputUsd || 0).toFixed(4)} · Out $${(cost?.outputUsd || 0).toFixed(4)} · Cached $${(cost?.cachedUsd || 0).toFixed(4)}${(cost?.cacheSavingsUsd || 0) > 0.0001 ? ` (Saved $${(cost?.cacheSavingsUsd || 0).toFixed(4)} via cache)` : ''}`
+    ? `Estimated Google AI Studio cost (${cost?.rateLabel || agent.model}) — 24h: ${formatUsd(cost?.last24hUsd ?? 0)} · Total: ${formatUsd(cost?.totalUsd ?? 0)} | ${is24h ? '24h' : 'Total'} breakdown: In $${activeInUsd.toFixed(4)} · Out $${activeOutUsd.toFixed(4)} · Cached $${activeCacheUsd.toFixed(4)}${activeSaveUsd > 0.0001 ? ` (Saved $${activeSaveUsd.toFixed(4)} via cache)` : ''}`
     : `No matched Google AI Studio (Gemini) rate for model: ${agent.model || 'unknown'}`;
 
   return `
@@ -400,28 +420,52 @@ function renderTokenMeter(agent: AgentInfo, detailed = false): string {
       </div>
       ${detailed && matched && cost ? `
         <div class="cost-breakdown-row">
-          <span>In $${cost.inputUsd.toFixed(4)}</span>
-          <span>Out $${cost.outputUsd.toFixed(4)}</span>
-          <span>Cache $${cost.cachedUsd.toFixed(4)}</span>
-          ${cost.cacheSavingsUsd > 0.0001 ? `<span style="color:var(--active)">Saved $${cost.cacheSavingsUsd.toFixed(4)}</span>` : ''}
+          <span style="color:var(--text-2)">${is24h ? '24h' : 'Total'}:</span>
+          <span>In $${activeInUsd.toFixed(4)}</span>
+          <span>Out $${activeOutUsd.toFixed(4)}</span>
+          <span>Cache $${activeCacheUsd.toFixed(4)}</span>
+          ${activeSaveUsd > 0.0001 ? `<span style="color:var(--active)">Saved $${activeSaveUsd.toFixed(4)}</span>` : ''}
         </div>
       ` : ''}
     </div>
   `;
 }
 
-function renderProjectCostStrip(costByProject: ProjectCostSummary[] | undefined, totalCostUsd: number | undefined): string {
-  if (!costByProject || costByProject.length === 0) return '';
-  const visible = costByProject.slice(0, 8);
+function renderCostWindowToggle(compact = false): string {
   return `
-    <section class="project-cost-strip" aria-label="Estimated cost by project">
-      <span class="project-cost-label">EST. SPEND (${formatUsd(totalCostUsd)})</span>
-      ${visible.map((p) => `
-        <button class="project-cost-pill ${selectedProjectFilter === p.project ? 'selected' : ''}" data-project-filter="${esc(p.project)}" title="${p.conversationCount} conversation(s)${p.hasUnmatched ? ' · includes N/A models' : ''}">
+    <div class="cost-window-toggle ${compact ? 'compact' : ''}" role="group" aria-label="Cost window" title="Switch cost estimates between Last 24h and All-Time Total">
+      <button class="cw-btn ${costWindow === '24h' ? 'active' : ''}" data-cost-window="24h">24h</button>
+      <button class="cw-btn ${costWindow === 'total' ? 'active' : ''}" data-cost-window="total">Total</button>
+    </div>
+  `;
+}
+
+function renderProjectCostStrip(
+  costByProject: ProjectCostSummary[] | undefined,
+  totalCostUsd: number | undefined,
+  costByProject24h?: ProjectCostSummary[],
+  last24hCostUsd?: number,
+): string {
+  const is24h = costWindow === '24h';
+  const activeList = is24h ? (costByProject24h ?? costByProject) : costByProject;
+  const activeTotal = is24h ? (last24hCostUsd ?? 0) : (totalCostUsd ?? 0);
+  if ((!activeList || activeList.length === 0) && (!costByProject || costByProject.length === 0)) return '';
+  const visible = (activeList || []).slice(0, 8);
+  const windowLabel = is24h ? '24h' : 'TOTAL';
+  return `
+    <section class="project-cost-strip" aria-label="Estimated cost by project" title="24h: ${formatUsd(last24hCostUsd ?? 0)} · Total: ${formatUsd(totalCostUsd ?? 0)}">
+      <span class="project-cost-label">EST. SPEND · ${windowLabel} (${formatUsd(activeTotal)})</span>
+      ${visible.length > 0 ? visible.map((p) => {
+        const p24 = p.last24hUsd ?? (is24h ? p.totalUsd : 0);
+        const pTot = p.allTimeUsd ?? p.totalUsd;
+        const val = is24h ? p24 : pTot;
+        return `
+        <button class="project-cost-pill ${selectedProjectFilter === p.project ? 'selected' : ''}" data-project-filter="${esc(p.project)}" title="${p.conversationCount} conversation(s) · 24h: ${formatUsd(p24)} · Total: ${formatUsd(pTot)}${p.hasUnmatched ? ' · includes N/A models' : ''}">
           <span>◈ ${esc(p.project)}</span>
-          <span class="project-cost-usd">${p.totalUsd > 0 ? formatUsd(p.totalUsd) : (p.hasUnmatched ? 'N/A' : '$0.00')}</span>
+          <span class="project-cost-usd">${val > 0 ? formatUsd(val) : (p.hasUnmatched ? 'N/A' : '$0.00')}</span>
         </button>
-      `).join('')}
+      `;
+      }).join('') : `<span class="project-cost-empty">No spend in last 24h</span>`}
       ${selectedProjectFilter ? `<button class="btn" style="padding:3px 8px;font-size:10px" id="clearProjectFilterBtn">Clear Project</button>` : ''}
     </section>
   `;
@@ -622,7 +666,7 @@ function renderMobileCard(agent: AgentInfo): string {
       ${renderAgentAndSkillBadges(agent, true)}
       <div class="m-card-meta">
         <span class="m-project">◈ ${esc(agent.project)}</span>
-        ${agent.cost?.pricingMatched ? `<span class="m-cost-pill">${esc(formatUsd(agent.cost.totalUsd))}</span>` : ''}
+        ${agent.cost?.pricingMatched ? `<span class="m-cost-pill" title="24h: ${formatUsd(agent.cost.last24hUsd ?? 0)} · Total: ${formatUsd(agent.cost.totalUsd)}">${esc(formatUsd(costWindow === '24h' ? (agent.cost.last24hUsd ?? 0) : agent.cost.totalUsd))}</span>` : ''}
         ${fjBadges}
         <span class="m-chevron" aria-hidden="true">›</span>
       </div>
@@ -908,6 +952,7 @@ function render(): void {
             ${fjGlobal?.configured ? `<button class="btn m-icon-btn notif-btn ${unreadNotifs > 0 ? 'forgejo-btn' : ''} ${fjOffline ? 'fj-offline-btn' : ''}" id="toggleNotifBtn" aria-label="${esc(notifTitle)}" title="${esc(notifTitle)}">${__BELL_ICON__ || '🔔'}${fjOffline ? `<span class="notif-offline-dot"></span>` : (unreadNotifs > 0 ? `<span class="notif-badge">${unreadNotifs}</span>` : '')}</button>` : ''}
             <button class="btn m-icon-btn" id="newConvBtn" aria-label="New conversation" title="New Conversation">+</button>
             <button class="btn m-icon-btn" id="refreshBtn" aria-label="Refresh">${isRefreshing ? '…' : '↻'}</button>
+            ${renderCostWindowToggle(true)}
             <button class="btn m-icon-btn" id="toggleViewMode" title="Switch to Full Dashboard">🖥</button>
           </div>
         </header>
@@ -999,6 +1044,7 @@ function render(): void {
             ${notifBtnHtml}
             <button class="btn ${autoRefresh ? 'active' : ''}" id="toggleAuto">${autoRefresh ? 'Auto-Scan: ON' : 'Auto-Scan: OFF'}</button>
             <button class="btn" id="toggleViewMode" title="Switch to Mobile Control Plane">📱 Mobile</button>
+            ${renderCostWindowToggle(false)}
             <button class="btn active" id="newConvBtn" title="Start a new conversation">+ New</button>
             <button class="btn" id="refreshBtn">${isRefreshing ? 'Scanning…' : '↻ Refresh'}</button>
           </div>
@@ -1041,7 +1087,7 @@ function render(): void {
                 </div>
               </div>
             </div>
-            ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd)}
+            ${renderProjectCostStrip(summary.costByProject, summary.totalCostUsd, summary.costByProject24h, summary.last24hCostUsd)}
           </div>
         </section>
 
@@ -1109,6 +1155,20 @@ function render(): void {
     }
     savePrefs({ bossMode });
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-cost-window]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-cost-window');
+      if ((next === '24h' || next === 'total') && next !== costWindow) {
+        costWindow = next;
+        try {
+          window.localStorage.setItem('shield_cost_window', costWindow);
+        } catch {}
+        savePrefs({ costWindow });
+        render();
+      }
+    });
   });
 
   document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());

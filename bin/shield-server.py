@@ -39,6 +39,7 @@ DEFAULT_PREFS: Dict[str, Any] = {
     "autoRefresh": True,
     "defaultFilter": "ALL",
     "defaultRoleFilter": "ALL",
+    "costWindow": "24h",
 }
 _PREFS_LOCK = threading.Lock()
 
@@ -1464,8 +1465,23 @@ def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -> Dict[str, Any]:
-    """Compute per-entry estimated cost in USD using Google AI Studio Gemini rates."""
+def _parse_iso_epoch(raw: Any, fallback: float = 0.0) -> float:
+    if not raw:
+        return fallback
+    try:
+        s = str(raw).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return fallback
+
+
+def _compute_conversation_cost(
+    usage_entries: List[Tuple[Any, ...]],
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compute per-entry estimated cost in USD (all-time + rolling 24h) using Google AI Studio Gemini rates."""
     if not usage_entries:
         return {
             "totalUsd": 0.0,
@@ -1473,6 +1489,11 @@ def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -
             "outputUsd": 0.0,
             "cachedUsd": 0.0,
             "cacheSavingsUsd": 0.0,
+            "last24hUsd": 0.0,
+            "last24hInputUsd": 0.0,
+            "last24hOutputUsd": 0.0,
+            "last24hCachedUsd": 0.0,
+            "last24hCacheSavingsUsd": 0.0,
             "pricingMatched": False,
             "rateLabel": "",
         }
@@ -1481,11 +1502,21 @@ def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -
     out_usd = 0.0
     cache_usd = 0.0
     savings_usd = 0.0
+    in_24 = 0.0
+    out_24 = 0.0
+    cache_24 = 0.0
+    savings_24 = 0.0
+    cutoff = (now if now is not None else time.time()) - 86400.0
     matched_any = False
     unmatched_any = False
     rate_label = ""
 
-    for model_id, in_tok, out_tok, cache_tok in usage_entries:
+    for item in usage_entries:
+        if len(item) == 5:
+            ts, model_id, in_tok, out_tok, cache_tok = item
+        else:
+            model_id, in_tok, out_tok, cache_tok = item
+            ts = 0.0
         rate = _match_gemini_pricing(model_id)
         if not rate:
             unmatched_any = True
@@ -1502,20 +1533,35 @@ def _compute_conversation_cost(usage_entries: List[Tuple[str, int, int, int]]) -
         out_rate = float(rate["long_output_per_1m"] if use_long and "long_output_per_1m" in rate else rate["output_per_1m"])
         c_rate = float(rate["long_cached_per_1m"] if use_long and "long_cached_per_1m" in rate else rate.get("cached_per_1m", in_rate * 0.25))
 
-        in_usd += (in_tok / 1_000_000.0) * in_rate
-        out_usd += (out_tok / 1_000_000.0) * out_rate
-        cache_usd += (cache_tok / 1_000_000.0) * c_rate
-        if cache_tok > 0 and in_rate > c_rate:
-            savings_usd += (cache_tok / 1_000_000.0) * (in_rate - c_rate)
+        e_in = (in_tok / 1_000_000.0) * in_rate
+        e_out = (out_tok / 1_000_000.0) * out_rate
+        e_cache = (cache_tok / 1_000_000.0) * c_rate
+        e_save = (cache_tok / 1_000_000.0) * (in_rate - c_rate) if (cache_tok > 0 and in_rate > c_rate) else 0.0
+
+        in_usd += e_in
+        out_usd += e_out
+        cache_usd += e_cache
+        savings_usd += e_save
+        if float(ts) >= cutoff:
+            in_24 += e_in
+            out_24 += e_out
+            cache_24 += e_cache
+            savings_24 += e_save
 
     pricing_matched = matched_any and not unmatched_any
     total_usd = in_usd + out_usd + cache_usd
+    total_24 = in_24 + out_24 + cache_24
     return {
         "totalUsd": round(total_usd, 6),
         "inputUsd": round(in_usd, 6),
         "outputUsd": round(out_usd, 6),
         "cachedUsd": round(cache_usd, 6),
         "cacheSavingsUsd": round(savings_usd, 6),
+        "last24hUsd": round(total_24, 6),
+        "last24hInputUsd": round(in_24, 6),
+        "last24hOutputUsd": round(out_24, 6),
+        "last24hCachedUsd": round(cache_24, 6),
+        "last24hCacheSavingsUsd": round(savings_24, 6),
         "pricingMatched": pricing_matched,
         "rateLabel": rate_label,
     }
@@ -1547,7 +1593,7 @@ def _scan_transcript_full_meta(
     total_in = 0
     total_out = 0
     total_cached = 0
-    usage_entries: List[Tuple[str, int, int, int]] = []
+    usage_entries: List[Tuple[float, str, int, int, int]] = []
 
     try:
         with transcript.open("r", encoding="utf-8", errors="replace") as f:
@@ -1572,7 +1618,8 @@ def _scan_transcript_full_meta(
                     total_in += in_tok
                     total_out += out_tok
                     total_cached += cache_tok
-                    usage_entries.append((em or lead_model, in_tok, out_tok, cache_tok))
+                    entry_ts = _parse_iso_epoch(entry.get("created_at"), mtime)
+                    usage_entries.append((entry_ts, em or lead_model, in_tok, out_tok, cache_tok))
 
                 if etype == "USER_INPUT":
                     clean_req = _clean_user_prompt(str(entry.get("content", "")))
@@ -1946,7 +1993,7 @@ def _inspect_conversation(
         "artifacts": artifacts[:20],
         "artifactCount": len(artifacts),
         "tokens": final_tokens,
-        "cost": _compute_conversation_cost(full_meta.get("usageEntries") or []),
+        "cost": _compute_conversation_cost(full_meta.get("usageEntries") or [], now=now),
         "ageSeconds": round(age_seconds, 1),
         "updatedAt": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
     }
@@ -2083,11 +2130,12 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
         c = a.get("cost") or {}
         bucket = proj_costs.setdefault(
             proj,
-            {"project": proj, "totalUsd": 0.0, "conversationCount": 0, "hasUnmatched": False},
+            {"project": proj, "totalUsd": 0.0, "last24hUsd": 0.0, "conversationCount": 0, "hasUnmatched": False},
         )
         bucket["conversationCount"] += 1
         if c.get("pricingMatched"):
             bucket["totalUsd"] += float(c.get("totalUsd") or 0.0)
+            bucket["last24hUsd"] += float(c.get("last24hUsd") or 0.0)
         else:
             bucket["hasUnmatched"] = True
 
@@ -2096,10 +2144,27 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
             {
                 "project": v["project"],
                 "totalUsd": round(v["totalUsd"], 4),
+                "last24hUsd": round(v["last24hUsd"], 4),
                 "conversationCount": v["conversationCount"],
                 "hasUnmatched": v["hasUnmatched"],
             }
             for v in proj_costs.values()
+        ),
+        key=lambda x: (-x["totalUsd"], -x["conversationCount"], x["project"].lower()),
+    )
+
+    cost_by_project_24h = sorted(
+        (
+            {
+                "project": v["project"],
+                "totalUsd": round(v["last24hUsd"], 4),
+                "last24hUsd": round(v["last24hUsd"], 4),
+                "allTimeUsd": round(v["totalUsd"], 4),
+                "conversationCount": v["conversationCount"],
+                "hasUnmatched": v["hasUnmatched"],
+            }
+            for v in proj_costs.values()
+            if v["last24hUsd"] > 0 or v["hasUnmatched"]
         ),
         key=lambda x: (-x["totalUsd"], -x["conversationCount"], x["project"].lower()),
     )
@@ -2111,7 +2176,9 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
         "idle": sum(1 for a in agents if a["state"] == "IDLE"),
         "error": sum(1 for a in agents if a["state"] == "ERROR"),
         "totalCostUsd": round(sum(p["totalUsd"] for p in cost_by_project), 4),
+        "last24hCostUsd": round(sum(v["last24hUsd"] for v in proj_costs.values()), 4),
         "costByProject": cost_by_project,
+        "costByProject24h": cost_by_project_24h,
     }
 
     if state_filter == "active":
@@ -2651,6 +2718,7 @@ TOOLS = [
                 "autoRefresh": {"type": "boolean"},
                 "defaultFilter": {"type": "string"},
                 "defaultRoleFilter": {"type": "string"},
+                "costWindow": {"type": "string"},
             },
         },
         "_meta": {"ui": {"visibility": ["app"]}},
