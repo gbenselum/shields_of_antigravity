@@ -272,6 +272,25 @@ function hydratePrefs(prefs?: ShieldPrefs): void {
 function savePrefs(patch: Partial<ShieldPrefs>): void {
   void app.callServerTool({ name: 'set_prefs', arguments: patch }).catch(() => {});
 }
+
+async function openWebUrl(url: string, forceExternal = false): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (!forceExternal) {
+    try {
+      const reqFn = (app as any).request;
+      if (typeof reqFn === 'function') {
+        const res = await reqFn.call(app, {
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'browserView', uri: url },
+        });
+        if (!res?.isError) return;
+      }
+    } catch {
+      // Fall back to external browser via openLink below
+    }
+  }
+  await app.openLink({ url }).catch((err) => logClientError('openLink', err));
+}
 let activeVisualizer: TelemetryVisualizer = galaga;
 
 try {
@@ -1441,7 +1460,8 @@ function render(): void {
       e.stopPropagation();
       const url = el.getAttribute('data-open-url');
       if (url) {
-        void app.openLink({ url }).catch((err) => logClientError('openLink', err));
+        const me = e as MouseEvent;
+        void openWebUrl(url, Boolean(me.ctrlKey || me.metaKey));
       }
     });
   });
