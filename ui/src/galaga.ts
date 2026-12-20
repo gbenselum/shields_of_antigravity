@@ -6,7 +6,7 @@ export interface GalagaSubagent {
   model?: string;
 }
 
-export type EntityRole = 'swarm' | 'agent' | 'subagent';
+export type EntityRole = 'swarm' | 'orchestrator' | 'agent' | 'subagent';
 type SubagentSpriteKind = 'browser' | 'research' | 'image-generator' | 'generic';
 
 export interface GalagaAgent {
@@ -122,6 +122,32 @@ const SWARM_SPRITES: [string[], string[]] = [
     '..1.1111111.1..',
     '..3...1.1...3..',
     '...3.......3...',
+  ],
+];
+
+// 13x9 Orchestrator Command Carrier / Flagship (2-frame multi-tone)
+const ORCHESTRATOR_SPRITES: [string[], string[]] = [
+  [
+    '.....111.....',
+    '...1122211...',
+    '..112222211..',
+    '1111122211111',
+    '1121111111211',
+    '.11111111111.',
+    '..11.111.11..',
+    '.11..3.3..11.',
+    '.....3.3.....',
+  ],
+  [
+    '.....111.....',
+    '...1122211...',
+    '..112222211..',
+    '1111122211111',
+    '1121111111211',
+    '.11111111111.',
+    '..11.111.11..',
+    '..11.3.3.11..',
+    '...3.....3...',
   ],
 ];
 
@@ -291,6 +317,13 @@ function getShipPalette(role: EntityRole, state: GalagaAgent['state'], elapsed: 
       '1': '#c084fc',
       '2': pulse ? '#38bdf8' : '#e0f2fe',
       '3': pulse ? '#f472b6' : '#a855f7',
+    };
+  }
+  if (role === 'orchestrator') {
+    return {
+      '1': '#f59e0b',
+      '2': pulse ? '#fef08a' : '#fde68a',
+      '3': pulse ? '#38bdf8' : '#fb923c',
     };
   }
   const primary = STATE_COLORS[state];
@@ -969,9 +1002,11 @@ class GalagaController implements TelemetryVisualizer {
       const sprite =
         s.role === 'swarm'
           ? SWARM_SPRITES[flapFrame]
-          : s.role === 'subagent'
-            ? SUBAGENT_SPRITES[s.subagentKind][flapFrame]
-            : AGENT_SPRITES[flapFrame];
+          : s.role === 'orchestrator'
+            ? ORCHESTRATOR_SPRITES[flapFrame]
+            : s.role === 'subagent'
+              ? SUBAGENT_SPRITES[s.subagentKind][flapFrame]
+              : AGENT_SPRITES[flapFrame];
       const palette = getShipPalette(s.role, s.state, this.elapsed);
       const alpha = s.state === 'IDLE' && !s.isSwarm ? 0.65 : 1;
 
@@ -1045,6 +1080,9 @@ export function renderRoleMiniSvg(role: EntityRole, subagentType = ''): string {
   if (role === 'swarm') {
     bitmap = SWARM_SPRITES[0];
     pal = { '1': '#c084fc', '2': '#38bdf8', '3': '#f472b6' };
+  } else if (role === 'orchestrator') {
+    bitmap = ORCHESTRATOR_SPRITES[0];
+    pal = { '1': '#f59e0b', '2': '#fef08a', '3': '#38bdf8' };
   } else if (role === 'subagent') {
     const kind = classifySubagentType(subagentType);
     bitmap = SUBAGENT_SPRITES[kind][0];
