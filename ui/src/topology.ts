@@ -79,13 +79,14 @@ class TopologyController implements TelemetryVisualizer {
 
   private layoutNodes(rawAgents: GalagaAgent[]): void {
     const list = rawAgents.slice(0, 18);
-    // Priority order: ERROR -> SWARM -> ACTIVE -> STANDBY -> IDLE
+    // Priority order: ERROR -> SWARM -> ORCHESTRATOR -> ACTIVE -> STANDBY -> IDLE
     const priority = (a: GalagaAgent): number => {
       if (a.state === 'ERROR') return 0;
       if (a.entityRole === 'swarm' || a.isSwarm) return 1;
-      if (a.state === 'ACTIVE') return 2;
-      if (a.state === 'STANDBY') return 3;
-      return 4;
+      if (a.entityRole === 'orchestrator') return 2;
+      if (a.state === 'ACTIVE') return 3;
+      if (a.state === 'STANDBY') return 4;
+      return 5;
     };
     const sorted = [...list].sort((a, b) => priority(a) - priority(b));
 
@@ -98,7 +99,8 @@ class TopologyController implements TelemetryVisualizer {
     this.nodes = sorted.map((a, idx) => {
       const role: EntityRole = a.entityRole || (a.isSwarm ? 'swarm' : 'agent');
       const isSwarm = role === 'swarm';
-      const baseR = isSwarm ? 13 : role === 'subagent' ? 6.5 : 9;
+      const isOrch = role === 'orchestrator';
+      const baseR = isSwarm ? 13 : isOrch ? 11 : role === 'subagent' ? 6.5 : 9;
 
       // Concentric constellation layout (priority nodes near center, others on outer ring)
       let x = cx;
@@ -352,7 +354,9 @@ class TopologyController implements TelemetryVisualizer {
           ? 'rgba(239, 68, 68, 0.38)'
           : node.role === 'swarm'
             ? 'rgba(192, 132, 252, 0.36)'
-            : 'rgba(56, 189, 248, 0.24)';
+            : node.role === 'orchestrator'
+              ? 'rgba(245, 158, 11, 0.36)'
+              : 'rgba(56, 189, 248, 0.24)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
@@ -363,7 +367,14 @@ class TopologyController implements TelemetryVisualizer {
 
     // Draw nodes and tethered satellites
     for (const node of this.nodes) {
-      const color = node.role === 'swarm' && node.state !== 'ERROR' ? '#c084fc' : STATE_HEX[node.state];
+      const color =
+        node.state === 'ERROR'
+          ? STATE_HEX.ERROR
+          : node.role === 'swarm'
+            ? '#c084fc'
+            : node.role === 'orchestrator'
+              ? '#f59e0b'
+              : STATE_HEX[node.state];
       const alpha = node.state === 'IDLE' ? 0.48 : 1;
 
       // Tethered satellites
@@ -422,6 +433,16 @@ class TopologyController implements TelemetryVisualizer {
           if (k === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (node.role === 'orchestrator') {
+        // Diamond Staged Pipeline Hub
+        ctx.beginPath();
+        ctx.moveTo(node.x, node.y - node.r);
+        ctx.lineTo(node.x + node.r, node.y);
+        ctx.lineTo(node.x, node.y + node.r);
+        ctx.lineTo(node.x - node.r, node.y);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
