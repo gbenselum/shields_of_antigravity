@@ -2435,7 +2435,7 @@ TOOLS = [
             "com.google.antigravity/ui": {
                 "entrypoints": [
                     {"type": "global", "title": "S.H.I.E.L.D."},
-                    {"type": "aux_pane", "title": "S.H.I.E.L.D."},
+                    {"type": "aux_pane", "title": "S.H.I.E.L.D.", "hideFloatingComposer": True},
                 ]
             },
         },
