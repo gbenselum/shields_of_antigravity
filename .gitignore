@@ -9,3 +9,7 @@ __pycache__/
 .env.*
 *.env
 !.env.example
+
+# Demo recordings
+shield-demos/
+docs/videos/shield-demos/
