@@ -414,7 +414,7 @@ function renderTokenMeter(agent: AgentInfo, detailed = false): string {
           <span>${formatTokens(total)} tok</span>
           ${cacheHitPct > 0 ? `<span class="cache-hit-tag">${cacheHitPct}% cache</span>` : ''}
         </span>
-        <span class="cost-pill ${matched ? '' : 'na'}">${esc(costText)}</span>
+        <span class="cost-pill ${matched ? '' : 'na'}">${esc(costText)}${matched ? ` <span class="cost-pill-win">${is24h ? '24h' : 'tot'}</span>` : ''}</span>
       </div>
       <div class="token-bar" aria-hidden="true">
         ${total > 0 ? `<div class="token-seg-in" style="width:${pIn}%"></div><div class="token-seg-out" style="width:${pOut}%"></div><div class="token-seg-cached" style="width:${pCache}%"></div>` : ''}
@@ -674,8 +674,18 @@ function renderMobileCard(agent: AgentInfo): string {
   if (fj) {
     const ciSt = fj.actionsStatus || 'idle';
     const ciSymbol = ciSt === 'running' ? '⟳' : ciSt === 'success' ? '✓' : ciSt === 'failure' ? '✕' : '';
-    const ciPill = ciSymbol ? `<span class="m-forge-pill st-${esc(ciSt)}">CI ${ciSymbol}</span>` : '';
-    const prPill = (fj.openPrs || 0) > 0 ? `<span class="m-forge-pill">PR ${fj.openPrs}</span>` : '';
+    const ciUrl = fj.actionsUrl || fj.webUrl;
+    const prUrl = fj.pullsUrl || fj.webUrl;
+    const ciPill = ciSymbol
+      ? (ciUrl
+          ? `<button class="m-forge-pill st-${esc(ciSt)}" data-open-url="${esc(ciUrl)}" title="Open Forgejo Actions in browserView">CI ${ciSymbol}</button>`
+          : `<span class="m-forge-pill st-${esc(ciSt)}">CI ${ciSymbol}</span>`)
+      : '';
+    const prPill = (fj.openPrs || 0) > 0
+      ? (prUrl
+          ? `<button class="m-forge-pill" data-open-url="${esc(prUrl)}" title="Open Forgejo PRs in browserView">PR ${fj.openPrs}</button>`
+          : `<span class="m-forge-pill">PR ${fj.openPrs}</span>`)
+      : '';
     fjBadges = ciPill || prPill ? `<span class="m-forge-badges">${ciPill}${prPill}</span>` : '';
   }
 
