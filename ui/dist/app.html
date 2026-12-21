@@ -2349,6 +2349,20 @@
       color: var(--text-2);
       white-space: nowrap;
     }
+    .cost-pill-win {
+      opacity: 0.7;
+      font-size: 9px;
+      font-weight: 500;
+      text-transform: uppercase;
+      margin-left: 2px;
+    }
+    button.m-forge-pill {
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button.m-forge-pill:hover {
+      filter: brightness(1.2);
+    }
   </style>
 </head>
 <body>
@@ -2465,7 +2479,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           <span>${Lc(r)} tok</span>
           ${u>0?`<span class="cache-hit-tag">${u}% cache</span>`:""}
         </span>
-        <span class="cost-pill ${f?"":"na"}">${y(N)}</span>
+        <span class="cost-pill ${f?"":"na"}">${y(N)}${f?` <span class="cost-pill-win">${m?"24h":"tot"}</span>`:""}</span>
       </div>
       <div class="token-bar" aria-hidden="true">
         ${r>0?`<div class="token-seg-in" style="width:${s}%"></div><div class="token-seg-out" style="width:${c}%"></div><div class="token-seg-cached" style="width:${l}%"></div>`:""}
@@ -2564,7 +2578,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       <span class="dot ${i}"></span>
       <span>${y(e.state)}</span>
     </div>
-  `}function cz(e){let t=e.state==="ACTIVE"||e.state==="ERROR"?"pulse":"",i=qn(e),o=(e.state==="ACTIVE"||e.state==="ERROR")&&e.task&&e.task!==i,n=e.forge?.provider==="forgejo"?e.forge:null,r="";if(n){let a=n.actionsStatus||"idle",s=a==="running"?"\u27F3":a==="success"?"\u2713":a==="failure"?"\u2715":"",c=s?`<span class="m-forge-pill st-${y(a)}">CI ${s}</span>`:"",l=(n.openPrs||0)>0?`<span class="m-forge-pill">PR ${n.openPrs}</span>`:"";r=c||l?`<span class="m-forge-badges">${c}${l}</span>`:""}return`
+  `}function cz(e){let t=e.state==="ACTIVE"||e.state==="ERROR"?"pulse":"",i=qn(e),o=(e.state==="ACTIVE"||e.state==="ERROR")&&e.task&&e.task!==i,n=e.forge?.provider==="forgejo"?e.forge:null,r="";if(n){let a=n.actionsStatus||"idle",s=a==="running"?"\u27F3":a==="success"?"\u2713":a==="failure"?"\u2715":"",c=n.actionsUrl||n.webUrl,l=n.pullsUrl||n.webUrl,u=s?c?`<button class="m-forge-pill st-${y(a)}" data-open-url="${y(c)}" title="Open Forgejo Actions in browserView">CI ${s}</button>`:`<span class="m-forge-pill st-${y(a)}">CI ${s}</span>`:"",d=(n.openPrs||0)>0?l?`<button class="m-forge-pill" data-open-url="${y(l)}" title="Open Forgejo PRs in browserView">PR ${n.openPrs}</button>`:`<span class="m-forge-pill">PR ${n.openPrs}</span>`:"";r=u||d?`<span class="m-forge-badges">${u}${d}</span>`:""}return`
     <article class="m-card state-${y(e.state)}" data-mobile-agent-id="${y(e.id)}" role="button" tabindex="0">
       <div class="m-card-top">
         ${py(e,!0)}
