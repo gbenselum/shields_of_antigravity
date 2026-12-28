@@ -34,6 +34,7 @@
 | **26** | Parallel Telemetry & Eager Pre-Fetching | *Draft* | Pending scope selection |
 | **27** | "Attach to Chat" Named Context Pills | *Draft* | Pending clarifications |
 | **28** | Custom `.jsonl` Transcript Viewer & Inline Chat Card | *Draft* | Pending scope selection |
+| **30** | Antigravity v2.43.x Compatibility, Auto-Mode & Polish | **Implemented** | `sendMessage` `_meta` target fix, MCP tool `annotations`, Argon/3.6/3.7/Orchestrator pricing, Remote Agents synthesis & light-theme CSS |
 
 ---
 
@@ -751,16 +752,23 @@ Antigravity now supports `_meta: {"com.google.antigravity/ui": {"label": "..."}}
    - **Agent / Conversation Card & Drawer:** Pill label `Agent #<shortId> — <project>` (attaches structured summary: state, role, model, current task, steps, last tool, recent feed tail, and cost).
    - **Error / Diagnostic Entry:** Pill label `Error: <project> (#<shortId>)` (attaches exact error message + failing tool/step context for instant triage).
    - **Forgejo Issue / PR / Failing CI Run:** Pill label `Forgejo Issue #<num>` / `Forgejo PR #<num>` / `CI Failed: <workflow>` (attaches title, URL, branch, status, and description).
-3. **Payload Format:**
+3. **Payload Format (with v2.43+ `description` & `group`):**
    ```ts
    await app.updateModelContext({
      content: [{
        type: 'text',
        text: formattedMarkdownSummary,
-       _meta: { 'com.google.antigravity/ui': { label: pillLabel } },
+       _meta: {
+         'com.google.antigravity/ui': {
+           label: pillLabel,
+           description: shortHumanTooltip,
+           group: { label: 'S.H.I.E.L.D. Context' },
+         },
+       },
      }],
    });
    ```
+   - Multiple attached blocks (e.g., Agent summary + Error log + Forgejo CI failure) collapse cleanly under a single `S.H.I.E.L.D. Context` grouped pill with human-readable tooltip descriptions.
    - Show brief toast feedback (`Attached "Forgejo Issue #14" to next chat message`) and allow detaching/replacing cleanly.
 
 ### Open Questions
@@ -795,3 +803,28 @@ Antigravity now supports two new MCP App surfaces:
 ### Platform Constraints Still Unchanged (Verified Dec 2026)
 - **Switching/focusing another conversation tab (`conversation://<id>`):** Still not exposed to MCP Apps (`openLink` is `http`/`https` only; `toggle-aux-pane` is `fileView` + `browserView` only; `ConversationService` manages metadata/state, not UI focus). **Idea 06**'s Drawer + Copy-Link + Terminal-Jump design remains the right approach.
 - **Iframe `localStorage`:** Still ephemeral across reloads — continue persisting all user preferences (Boss Mode, `24h | Total`, view mode, filters) server-side via `${PLUGIN_DATA}` (**Idea 18**).
+
+---
+
+## Idea 30: Antigravity v2.43.x Compatibility, Auto-Mode & Polish
+
+- **Status:** Implemented
+- **Source:** [antigravity_news.md](file:///home/gabriel/Projects/shields_of_antigravity/antigravity_news.md) (`v2.43.1 / v2.43.0`)
+- **Target Components:**
+  - `app.sendMessage()` `_meta` fix: [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts#L1378-L1382)
+  - MCP tool `annotations` & Remote Agent fallback: [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Pricing entries: [config/pricing.json](file:///home/gabriel/Projects/shields_of_antigravity/config/pricing.json) & `_match_gemini_pricing()` in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Light-theme / `/theme` audit: [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html), [ui/src/galaga.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/galaga.ts), [ui/src/topology.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/topology.ts)
+
+### Implementation Plan
+1. **Fix `+ New` Conversation Bug (`ui/src/main.ts` `L1378–1382`):**
+   - Replace top-level `target: 'new'` in `app.sendMessage()` with `_meta: { 'com.google.antigravity/message': { target: 'new' } }` (reading `conversationId` from the same `_meta` key) so `+ New` reliably spawns a background conversation instead of posting to the owning chat.
+2. **Zero-Prompt Auto Mode via MCP Tool Annotations (`bin/shield-server.py`):**
+   - Add `"annotations": {"readOnlyHint": True, "destructiveHint": False}` to `open_shield` and all read-only MCP tools so Antigravity v2.43+ Auto mode launches S.H.I.E.L.D. without confirmation prompts.
+   - Explicitly flag `destructiveHint: True` on `delete_conversation` and `trigger_forgejo_workflow`.
+3. **Minor Pricing Gaps (`config/pricing.json` & `bin/shield-server.py`):**
+   - Add explicit entries for `gemini-4-argon` / `gemini-argon`, `gemini-3.7-flash`, and `gemini-3.6-flash`, and verify `gemini-pro-orchestrator` CLI transcript logs.
+4. **Remote Agents Graceful Handling (`bin/shield-server.py`):**
+   - Ensure `ConversationService` entries from Remote Control / Remote Agents that lack local `~/.gemini/antigravity/brain/<id>` directories render cleanly with metadata/state and no filesystem errors.
+5. **Custom `/theme` & Light-Theme Audit (`ui/src/template.html`, `galaga.ts`, `topology.ts`):**
+   - Audit `<canvas>` surfaces and hardcoded pill colors so S.H.I.E.L.D. stays legible under custom light themes created with `/theme`.

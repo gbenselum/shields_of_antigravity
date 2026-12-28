@@ -1374,22 +1374,26 @@ function render(): void {
     void (async () => {
       try {
         const caps = app.getHostCapabilities?.() as Record<string, unknown> | undefined;
+        let spawnedId = '';
         if (caps?.message && typeof (app as any).sendMessage === 'function') {
-          await (app as any).sendMessage({
+          const msgRes = await (app as any).sendMessage({
             role: 'user',
             content: [{ type: 'text', text: prompt }],
-            target: 'new',
+            _meta: { 'com.google.antigravity/message': { target: 'new' } },
           });
+          spawnedId = String(msgRes?._meta?.['com.google.antigravity/message']?.conversationId || '');
         } else {
-          await app.callServerTool({
+          const toolRes = await app.callServerTool({
             name: 'create_conversation',
             arguments: { prompt, title, model },
           });
+          const sc = toolRes?.structuredContent as { conversation?: { id?: string } } | undefined;
+          spawnedId = String(sc?.conversation?.id || '');
         }
         showNewConvModal = false;
         newConvPrompt = '';
         newConvTitle = '';
-        followToast = 'New conversation started!';
+        followToast = spawnedId ? `New conversation started (${spawnedId.slice(0, 8).toUpperCase()})!` : 'New conversation started!';
         await refreshNow();
       } catch (err) {
         logClientError('new_conversation', String(err));
