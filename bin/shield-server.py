@@ -1441,11 +1441,47 @@ def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
     m = (model_id or "").strip().lower()
     if m.startswith("models/"):
         m = m[len("models/"):]
-    if not m or "gemini" not in m:
+    if not m:
         return None
     models = _load_pricing_table()
     if m in models:
         return models[m]
+
+    # First-party Antigravity / Gemini 4+ element & orchestrator models
+    if "carbon" in m:
+        return models.get("gemini-4-carbon")
+    if "neon" in m:
+        return models.get("gemini-4-neon")
+    if "argon" in m:
+        return models.get("gemini-4-argon")
+    if "helium" in m:
+        return models.get("gemini-helium")
+    if "hydrogen" in m:
+        return models.get("gemini-4-hydrogen")
+    if "orchestrator" in m:
+        return models.get("gemini-pro-orchestrator") or models.get("gemini-4-pro")
+
+    if "gemini" not in m:
+        return None
+
+    if "gemini-4" in m:
+        if "flash" in m or "lite" in m:
+            return models.get("gemini-4-flash")
+        return models.get("gemini-4-pro")
+    if "gemini-3.8" in m or "3.8-flash" in m:
+        return models.get("gemini-3.8-flash")
+    if "gemini-3.7" in m or "3.7-flash" in m:
+        return models.get("gemini-3.7-flash")
+    if "gemini-3.6" in m or "3.6-flash" in m:
+        return models.get("gemini-3.6-flash")
+    if "gemini-3.5-flash-lite" in m or "3.5-flash-lite" in m:
+        return models.get("gemini-3.5-flash-lite")
+    if "gemini-3.1-flash-lite" in m or "3.1-flash-lite" in m:
+        return models.get("gemini-3.1-flash-lite")
+    if "gemini-3.1-pro" in m or "3.1-pro" in m:
+        return models.get("gemini-3.1-pro")
+    if "gemini-3" in m:
+        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
     if "gemini-2.5-flash-lite" in m or "2.5-flash-lite" in m:
         return models.get("gemini-2.5-flash-lite")
     if "gemini-2.5-flash" in m:
@@ -1456,12 +1492,6 @@ def _match_gemini_pricing(model_id: str) -> Optional[Dict[str, Any]]:
         return models.get("gemini-2.0-flash-lite")
     if "gemini-2.0-flash" in m:
         return models.get("gemini-2.0-flash")
-    if "gemini-3" in m:
-        return models.get("gemini-3-flash") if "flash" in m else models.get("gemini-3-pro")
-    if "gemini-4" in m:
-        if "flash" in m or "hydrogen" in m or "lite" in m:
-            return models.get("gemini-4-flash")
-        return models.get("gemini-4-pro")
     return None
 
 
@@ -2202,7 +2232,9 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
 
     cs_map, cs_next_token, cs_has_more = _fetch_conversation_service_index(limit, page_token)
     if cs_map:
+        seen_ids = set()
         for a in agents:
+            seen_ids.add(a["id"])
             cs = cs_map.get(a["id"])
             if not cs:
                 continue
@@ -2216,7 +2248,78 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
             run_state = str(st.get("runState", ""))
             if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING") and a["state"] != "ERROR":
                 a["state"] = "ACTIVE"
-        filtered = [a for a in filtered if not a.get("archived")]
+
+        # Synthesize Remote Agents / Remote Control conversations missing local brain/<id> dirs
+        for cid, cs in cs_map.items():
+            if cid in seen_ids:
+                continue
+            ann = cs.get("annotations") if isinstance(cs.get("annotations"), dict) else {}
+            if ann.get("archived"):
+                continue
+            meta_cs = cs.get("metadata") if isinstance(cs.get("metadata"), dict) else {}
+            st = cs.get("state") if isinstance(cs.get("state"), dict) else {}
+            run_state = str(st.get("runState", ""))
+            upd_ts = _parse_iso_epoch(st.get("updateTime") or meta_cs.get("createTime"), now)
+            age_s = max(0.0, now - upd_ts)
+            if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"):
+                rstate = "ACTIVE"
+            elif age_s < 900:
+                rstate = "STANDBY"
+            else:
+                rstate = "IDLE"
+            rtitle = str(ann.get("title") or st.get("summary") or f"Remote {cid[:8].upper()}")
+            rproj = str(meta_cs.get("projectId") or "Remote Agent")
+            rparent = str(meta_cs.get("parentConversationId") or "")
+            remote_entry = {
+                "id": cid,
+                "shortId": cid[:8].upper(),
+                "name": rtitle,
+                "project": rproj,
+                "projectPath": "",
+                "githubUrl": "",
+                "actionsUrl": "",
+                "actionsRunning": False,
+                "forge": None,
+                "state": rstate,
+                "entityRole": "subagent" if rparent else "agent",
+                "subagentType": "generic" if rparent else "",
+                "task": str(st.get("summary") or "Remote conversation"),
+                "prompt": rtitle,
+                "model": "remote",
+                "leadModel": "remote",
+                "isSwarm": False,
+                "isWorkflow": False,
+                "swarmWorkerCount": 0,
+                "skills": [],
+                "customAgents": [],
+                "steps": [],
+                "stepCount": 0,
+                "lastTool": "",
+                "subagents": [],
+                "artifacts": [],
+                "artifactCount": 0,
+                "tokens": {"input": 0, "output": 0, "cached": 0},
+                "cost": _compute_conversation_cost([], now=now),
+                "ageSeconds": round(age_s, 1),
+                "updatedAt": datetime.fromtimestamp(upd_ts, tz=timezone.utc).isoformat(),
+                "pinned": bool(ann.get("pinned", False)),
+                "starred": bool(ann.get("starred", False)),
+                "archived": False,
+            }
+            agents.append(remote_entry)
+
+        agents = [a for a in agents if not a.get("archived")]
+        summary["total"] = len(agents)
+        summary["active"] = sum(1 for a in agents if a["state"] == "ACTIVE")
+        summary["standby"] = sum(1 for a in agents if a["state"] == "STANDBY")
+        summary["idle"] = sum(1 for a in agents if a["state"] == "IDLE")
+        summary["error"] = sum(1 for a in agents if a["state"] == "ERROR")
+        if state_filter == "active":
+            filtered = [a for a in agents if a["state"] in ("ACTIVE", "ERROR")]
+        elif state_filter == "recent":
+            filtered = [a for a in agents if a["state"] in ("ACTIVE", "STANDBY", "ERROR")]
+        else:
+            filtered = agents
 
     has_more = cs_has_more or (len(filtered) > limit)
 
@@ -2764,6 +2867,27 @@ TOOLS = [
         },
     },
 ]
+
+_READ_ONLY_TOOLS = {
+    "open_shield",
+    "refresh_agents",
+    "follow_agent",
+    "forgejo_repo_details",
+    "get_prefs",
+    "read_artifact",
+}
+_DESTRUCTIVE_TOOLS = {
+    "delete_conversation",
+    "trigger_forgejo_workflow",
+}
+for _t in TOOLS:
+    _tname = _t.get("name", "")
+    if _tname in _READ_ONLY_TOOLS:
+        _t["annotations"] = {"readOnlyHint": True, "destructiveHint": False}
+    elif _tname in _DESTRUCTIVE_TOOLS:
+        _t["annotations"] = {"readOnlyHint": False, "destructiveHint": True}
+    else:
+        _t["annotations"] = {"readOnlyHint": False, "destructiveHint": False}
 
 RESOURCES = [
     {
