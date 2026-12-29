@@ -774,8 +774,13 @@ class GalagaController implements TelemetryVisualizer {
       this.resizeObs.disconnect();
       this.resizeObs = null;
     }
-    if (this.canvas && this.hoverHandler) {
-      this.canvas.removeEventListener('mousemove', this.hoverHandler);
+    if (this.canvas) {
+      if (this.hoverHandler) {
+        this.canvas.removeEventListener('mousemove', this.hoverHandler);
+      }
+      // Explicitly release Skia 2D canvas backing store to prevent renderer memory buildup
+      this.canvas.width = 0;
+      this.canvas.height = 0;
     }
     this.hoverHandler = null;
   }

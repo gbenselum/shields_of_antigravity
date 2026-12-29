@@ -295,6 +295,9 @@ class TopologyController implements TelemetryVisualizer {
       if (this.hoverHandler) this.canvas.removeEventListener('mousemove', this.hoverHandler);
       if (this.clickHandler) this.canvas.removeEventListener('click', this.clickHandler);
       this.canvas.style.cursor = 'default';
+      // Explicitly release Skia 2D canvas backing store to prevent renderer memory buildup
+      this.canvas.width = 0;
+      this.canvas.height = 0;
     }
     this.hoverHandler = null;
     this.clickHandler = null;

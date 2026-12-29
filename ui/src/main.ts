@@ -1344,7 +1344,7 @@ function render(): void {
     });
   });
 
-  document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow());
+  document.getElementById('refreshBtn')?.addEventListener('click', () => void refreshNow(true));
   document.getElementById('newConvBtn')?.addEventListener('click', () => {
     newConvTitle = '';
     newConvPrompt = '';
@@ -2672,17 +2672,68 @@ async function openFollow(agentId: string, openFolder: boolean, action = '', art
   render();
 }
 
-async function refreshNow(): Promise<void> {
+let lastTelemetryFp = '';
+let lastPollIntervalMs = 0;
+
+function computeTelemetryFingerprint(data: TelemetryPayload): string {
+  const s = data.summary;
+  const fj = data.forgejo;
+  return JSON.stringify({
+    s,
+    err: data.errors || [],
+    fj: fj ? [fj.configured, fj.offline, fj.unreadNotifications, fj.error] : null,
+    a: (data.agents || []).map((a) => [
+      a.id,
+      a.state,
+      a.entityRole,
+      a.name,
+      a.task,
+      a.stepCount,
+      a.lastTool,
+      a.tokens?.input,
+      a.tokens?.output,
+      a.tokens?.cached,
+      a.cost?.totalUsd,
+      a.cost?.last24hUsd,
+      a.artifactCount,
+      a.pinned,
+      a.starred,
+      a.forge?.actionsStatus,
+      a.forge?.openPrs,
+      a.forge?.openIssues,
+    ]),
+  });
+}
+
+function getDesiredPollIntervalMs(): number {
+  const hasBusy =
+    Boolean(followingAgentId) ||
+    Boolean(currentData && ((currentData.summary?.active || 0) > 0 || (currentData.summary?.error || 0) > 0));
+  if (!hasBusy) return 15000;
+  return isMobileMode() ? 6000 : 4000;
+}
+
+async function refreshNow(manual = false): Promise<void> {
   if (isRefreshing) return;
   isRefreshing = true;
-  render();
+  if (manual || !currentData) {
+    render();
+  }
+  let needsRender = manual || !currentData;
   try {
     const res = await app.callServerTool({ name: 'refresh_agents', arguments: { limit: fetchLimit } });
     if (res?.isError) {
       logClientError('refresh_agents', JSON.stringify(res.content));
+      needsRender = true;
     } else if (res?.structuredContent) {
-      currentData = res.structuredContent as unknown as TelemetryPayload;
+      const nextData = res.structuredContent as unknown as TelemetryPayload;
+      const nextFp = computeTelemetryFingerprint(nextData);
+      currentData = nextData;
       hydratePrefs(currentData.prefs);
+      if (nextFp !== lastTelemetryFp) {
+        lastTelemetryFp = nextFp;
+        needsRender = true;
+      }
     }
     if (followingAgentId) {
       const agent = currentData?.agents.find((a) => a.id === followingAgentId);
@@ -2691,29 +2742,56 @@ async function refreshNow(): Promise<void> {
         arguments: { id: followingAgentId, projectPath: agent?.projectPath || '', openFolder: false },
       });
       const sc = feedRes?.structuredContent as { events?: FeedEvent[] } | undefined;
-      if (sc?.events) followEvents = sc.events;
+      if (sc?.events) {
+        const prevLen = followEvents.length;
+        const prevLast = followEvents[prevLen - 1]?.step;
+        const nextLast = sc.events[sc.events.length - 1]?.step;
+        followEvents = sc.events;
+        if (sc.events.length !== prevLen || nextLast !== prevLast) {
+          needsRender = true;
+        }
+      }
     }
   } catch (err) {
     logClientError('refresh_agents', err);
+    needsRender = true;
   } finally {
     isRefreshing = false;
-    render();
+    setupPolling();
+    if (needsRender) {
+      render();
+    } else if (currentData?.timestamp) {
+      const tsEl = document.querySelector('.topbar .timestamp');
+      if (tsEl) {
+        tsEl.textContent = `SYNC ${new Date(currentData.timestamp).toLocaleTimeString()}`;
+      }
+    }
   }
 }
 
 function setupPolling(): void {
+  if (!autoRefresh) {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+      lastPollIntervalMs = 0;
+    }
+    return;
+  }
+  const intervalMs = getDesiredPollIntervalMs();
+  if (pollTimer !== null && lastPollIntervalMs === intervalMs) {
+    return;
+  }
   if (pollTimer !== null) {
     window.clearInterval(pollTimer);
     pollTimer = null;
   }
-  if (autoRefresh) {
-    const intervalMs = isMobileMode() ? 6000 : 4000;
-    pollTimer = window.setInterval(() => {
-      if (!document.hidden) {
-        void refreshNow();
-      }
-    }, intervalMs);
-  }
+  lastPollIntervalMs = intervalMs;
+  pollTimer = window.setInterval(() => {
+    if (!document.hidden) {
+      void refreshNow(false);
+    }
+  }, intervalMs);
 }
 
 let resizeDebounce: number | null = null;
