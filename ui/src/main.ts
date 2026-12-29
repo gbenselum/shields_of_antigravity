@@ -257,7 +257,7 @@ let renameDraft = '';
 let showNewConvModal = false;
 let newConvPrompt = '';
 let newConvTitle = '';
-let newConvModel: 'flash' | 'pro' | 'flash_lite' = 'flash';
+let newConvModel = 'gemini-4-neon-medium';
 let newConvBusy = false;
 let lastFilteredIds: string[] = [];
 let focusedCardIndex = -1;
@@ -917,9 +917,30 @@ function renderNewConvModal(): string {
           <textarea class="search" id="newConvPromptInput" rows="4" placeholder="What should the new agent work on?" style="width:100%;resize:vertical;font-family:inherit">${esc(newConvPrompt)}</textarea>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
             <select class="btn" id="newConvModelSelect" aria-label="Model">
-              <option value="flash" ${newConvModel === 'flash' ? 'selected' : ''}>Model: flash</option>
-              <option value="pro" ${newConvModel === 'pro' ? 'selected' : ''}>Model: pro</option>
-              <option value="flash_lite" ${newConvModel === 'flash_lite' ? 'selected' : ''}>Model: flash_lite</option>
+              <optgroup label="Gemini Neon">
+                <option value="gemini-4-neon-medium" ${newConvModel === 'gemini-4-neon-medium' ? 'selected' : ''}>Gemini Neon (Medium)</option>
+                <option value="gemini-4-neon-high" ${newConvModel === 'gemini-4-neon-high' ? 'selected' : ''}>Gemini Neon (High)</option>
+                <option value="gemini-4-neon-xhigh" ${newConvModel === 'gemini-4-neon-xhigh' ? 'selected' : ''}>Gemini Neon (XHigh)</option>
+                <option value="gemini-4-neon-low" ${newConvModel === 'gemini-4-neon-low' ? 'selected' : ''}>Gemini Neon (Low)</option>
+              </optgroup>
+              <optgroup label="Gemini Carbon">
+                <option value="gemini-4-carbon-medium" ${newConvModel === 'gemini-4-carbon-medium' ? 'selected' : ''}>Gemini Carbon (Medium)</option>
+                <option value="gemini-4-carbon-high" ${newConvModel === 'gemini-4-carbon-high' ? 'selected' : ''}>Gemini Carbon (High)</option>
+                <option value="gemini-4-carbon-low" ${newConvModel === 'gemini-4-carbon-low' ? 'selected' : ''}>Gemini Carbon (Low)</option>
+              </optgroup>
+              <optgroup label="Gemini Helium">
+                <option value="gemini-helium-medium" ${newConvModel === 'gemini-helium-medium' ? 'selected' : ''}>Gemini Helium (Medium)</option>
+                <option value="gemini-helium-high" ${newConvModel === 'gemini-helium-high' ? 'selected' : ''}>Gemini Helium (High)</option>
+                <option value="gemini-helium-low" ${newConvModel === 'gemini-helium-low' ? 'selected' : ''}>Gemini Helium (Low)</option>
+              </optgroup>
+              <optgroup label="Gemini Hydrogen">
+                <option value="gemini-4-hydrogen-tiered-medium" ${newConvModel === 'gemini-4-hydrogen-tiered-medium' ? 'selected' : ''}>Gemini Hydrogen (Medium)</option>
+                <option value="gemini-4-hydrogen-tiered-high" ${newConvModel === 'gemini-4-hydrogen-tiered-high' ? 'selected' : ''}>Gemini Hydrogen (High)</option>
+                <option value="gemini-4-hydrogen-tiered-low" ${newConvModel === 'gemini-4-hydrogen-tiered-low' ? 'selected' : ''}>Gemini Hydrogen (Low)</option>
+              </optgroup>
+              <optgroup label="Orchestrator">
+                <option value="gemini-pro-orchestrator" ${newConvModel === 'gemini-pro-orchestrator' ? 'selected' : ''}>Orchestrator (Neon)</option>
+              </optgroup>
             </select>
             <div style="display:flex;gap:8px">
               <button class="btn" id="cancelNewConvBtn">Cancel</button>
@@ -1366,7 +1387,7 @@ function render(): void {
     const modelEl = document.getElementById('newConvModelSelect') as HTMLSelectElement | null;
     const prompt = (promptEl?.value ?? newConvPrompt).trim();
     const title = (titleEl?.value ?? newConvTitle).trim();
-    const model = (modelEl?.value as typeof newConvModel) || newConvModel;
+    const model = modelEl?.value || newConvModel;
     if (!prompt || newConvBusy) return;
     newConvBusy = true;
     newConvModel = model;
