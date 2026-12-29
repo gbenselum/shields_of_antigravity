@@ -6,6 +6,7 @@
   <title>S.H.I.E.L.D. — Agent Operations</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg-0: var(--color-background-primary, #070b14);
       --bg-1: var(--color-background-secondary, #0d1424);
       --bg-2: var(--color-background-tertiary, #131d33);
@@ -2365,6 +2366,7 @@
     }
     /* Light-theme & custom /theme legibility overrides (Idea 30) */
     [data-theme="light"] {
+      color-scheme: light;
       --border-0: var(--color-border-primary, rgba(15, 23, 42, 0.16));
       --border-1: var(--color-border-secondary, rgba(15, 23, 42, 0.12));
       --accent: #0284c7;
@@ -2410,6 +2412,38 @@
     [data-theme="light"] .m-role-pill.role-orchestrator.active,
     [data-theme="light"] .stat-role-pill.role-orchestrator.active {
       color: #b45309;
+    }
+    select.btn,
+    #newConvModelSelect {
+      background-color: var(--bg-2, #131d33);
+      color: var(--text-0, #e6eefc);
+      border: 1px solid var(--border-0, rgba(56, 189, 248, 0.28));
+    }
+    select.btn option,
+    #newConvModelSelect option {
+      background-color: var(--bg-1, #0d1424);
+      color: var(--text-0, #e6eefc);
+    }
+    select.btn optgroup,
+    #newConvModelSelect optgroup {
+      background-color: var(--bg-0, #070b14);
+      color: var(--text-1, #8fa3c7);
+      font-weight: 700;
+    }
+    [data-theme="light"] select.btn,
+    [data-theme="light"] #newConvModelSelect {
+      background-color: var(--bg-2, #f1f5f9);
+      color: var(--text-0, #0f172a);
+    }
+    [data-theme="light"] select.btn option,
+    [data-theme="light"] #newConvModelSelect option {
+      background-color: var(--bg-1, #ffffff);
+      color: var(--text-0, #0f172a);
+    }
+    [data-theme="light"] select.btn optgroup,
+    [data-theme="light"] #newConvModelSelect optgroup {
+      background-color: var(--bg-2, #f1f5f9);
+      color: var(--text-1, #475569);
     }
     [data-theme="light"] .galaga-canvas {
       box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.25);
