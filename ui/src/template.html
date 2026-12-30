@@ -2445,6 +2445,64 @@
       background-color: var(--bg-2, #f1f5f9);
       color: var(--text-1, #475569);
     }
+    .project-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .host-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-1);
+      white-space: nowrap;
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .host-badge.compact {
+      font-size: 9.5px;
+      padding: 1px 6px;
+    }
+    .host-badge.host-local {
+      background: rgba(100, 116, 139, 0.14);
+      color: var(--text-1);
+      border-color: rgba(148, 163, 184, 0.22);
+    }
+    .host-badge.host-ssh {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.4);
+    }
+    .host-badge.host-remote {
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+    [data-theme="light"] .host-badge.host-ssh {
+      color: #b45309;
+    }
+    [data-theme="light"] .host-badge.host-remote {
+      color: #0369a1;
+    }
+    .host-tab-btn.host-ssh.active,
+    .m-host-pill.host-ssh.active {
+      border-color: rgba(245, 158, 11, 0.6);
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+    }
+    .host-tab-btn.host-remote.active,
+    .m-host-pill.host-remote.active {
+      border-color: rgba(56, 189, 248, 0.6);
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+    }
     [data-theme="light"] .galaga-canvas {
       box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.25);
     }
