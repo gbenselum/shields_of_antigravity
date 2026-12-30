@@ -113,6 +113,12 @@ interface ProjectCostSummary {
   hasUnmatched?: boolean;
 }
 
+interface HostInfo {
+  kind: 'local' | 'remote_control' | 'ssh' | 'cloud';
+  label: string;
+  environmentId?: string;
+}
+
 interface AgentInfo {
   id: string;
   shortId: string;
@@ -142,6 +148,7 @@ interface AgentInfo {
   artifactCount?: number;
   tokens: { input: number; output: number; cached?: number };
   cost?: CostInfo;
+  host?: HostInfo;
   ageSeconds: number;
   updatedAt: string;
   pinned?: boolean;
@@ -210,6 +217,7 @@ interface FeedEvent {
 let currentData: TelemetryPayload | null = null;
 let selectedFilter: 'ALL' | 'ACTIVE' | 'STANDBY' | 'IDLE' | 'ERROR' = 'ALL';
 let selectedRoleFilter: 'ALL' | 'SWARM' | 'ORCHESTRATOR' | 'AGENT' | 'SUBAGENT' = 'ALL';
+let selectedHostFilter: 'ALL' | 'local' | 'remote_control' | 'ssh' = 'ALL';
 let selectedProjectFilter = '';
 let searchQuery = '';
 let autoRefresh = true;
@@ -618,6 +626,27 @@ function renderAgentAndSkillBadges(agent: AgentInfo, compact = false, full = fal
   return `<div class="${compact ? 'm-meta-badges' : 'meta-badges'}">${parts.join('')}</div>`;
 }
 
+function resolveHostKind(agent: AgentInfo): 'local' | 'remote_control' | 'ssh' {
+  const k = agent.host?.kind;
+  if (k === 'ssh') return 'ssh';
+  if (k === 'remote_control' || k === 'cloud') return 'remote_control';
+  return 'local';
+}
+
+function renderHostBadge(agent: AgentInfo, compact = false): string {
+  const h = agent.host;
+  const kind = h?.kind || 'local';
+  const label = h?.label || 'Local';
+  const envNote = h?.environmentId && h.environmentId !== 'local' ? ` (${h.environmentId})` : '';
+  if (kind === 'ssh') {
+    return `<span class="host-badge host-ssh ${compact ? 'compact' : ''}" title="SSH Remote Execution: ${esc(label)}${esc(envNote)}">🔐 ${esc(label)}</span>`;
+  }
+  if (kind === 'remote_control' || kind === 'cloud') {
+    return `<span class="host-badge host-remote ${compact ? 'compact' : ''}" title="Remote Execution: ${esc(label)}${esc(envNote)}">🌐 ${esc(label)}</span>`;
+  }
+  return `<span class="host-badge host-local ${compact ? 'compact' : ''}" title="Local Host: ${esc(label)}">🖥 ${esc(label)}</span>`;
+}
+
 function resolveEntityRole(agent: AgentInfo): EntityRole {
   if (
     agent.entityRole === 'swarm' ||
@@ -702,6 +731,7 @@ function renderMobileCard(agent: AgentInfo): string {
       ${renderAgentAndSkillBadges(agent, true)}
       <div class="m-card-meta">
         <span class="m-project">◈ ${esc(agent.project)}</span>
+        ${renderHostBadge(agent, true)}
         ${agent.cost?.pricingMatched ? `<span class="m-cost-pill" title="24h: ${formatUsd(agent.cost.last24hUsd ?? 0)} · Total: ${formatUsd(agent.cost.totalUsd)}">${esc(formatUsd(costWindow === '24h' ? (agent.cost.last24hUsd ?? 0) : agent.cost.totalUsd))}</span>` : ''}
         ${fjBadges}
         <span class="m-chevron" aria-hidden="true">›</span>
@@ -762,6 +792,7 @@ function renderCard(agent: AgentInfo): string {
             <span>◈</span>
             <span>${esc(agent.project)}</span>
           </div>
+          ${renderHostBadge(agent, false)}
         </div>
         ${renderStateBadge(agent, false)}
       </div>
@@ -983,6 +1014,7 @@ function render(): void {
   const filtered = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
     if (selectedRoleFilter !== 'ALL' && resolveEntityRole(a).toUpperCase() !== selectedRoleFilter) return false;
+    if (selectedHostFilter !== 'ALL' && resolveHostKind(a) !== selectedHostFilter) return false;
     if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
     if (!q) return true;
     const subText = normalizeSubagents(a.subagents)
@@ -991,6 +1023,9 @@ function render(): void {
     const haystack = [
       getConversationName(a),
       a.project,
+      a.host?.label || '',
+      a.host?.kind || '',
+      a.host?.environmentId || '',
       a.task,
       a.prompt,
       a.shortId,
@@ -1073,6 +1108,19 @@ function render(): void {
        </section>`
     : '';
 
+  const hostBaseAgents = agents.filter((a) => {
+    if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
+    if (selectedRoleFilter !== 'ALL' && resolveEntityRole(a).toUpperCase() !== selectedRoleFilter) return false;
+    if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
+    return true;
+  });
+  const hostFilterDefs: Array<{ key: typeof selectedHostFilter; label: string; cls: string; count: number }> = [
+    { key: 'ALL', label: 'All Hosts', cls: 'host-all', count: hostBaseAgents.length },
+    { key: 'local', label: '🖥 Local', cls: 'host-local', count: hostBaseAgents.filter((a) => resolveHostKind(a) === 'local').length },
+    { key: 'remote_control', label: '🌐 Remote', cls: 'host-remote', count: hostBaseAgents.filter((a) => resolveHostKind(a) === 'remote_control').length },
+    { key: 'ssh', label: '🔐 SSH', cls: 'host-ssh', count: hostBaseAgents.filter((a) => resolveHostKind(a) === 'ssh').length },
+  ];
+
   const roleBaseAgents = agents.filter((a) => {
     if (selectedFilter !== 'ALL' && a.state !== selectedFilter) return false;
     if (selectedProjectFilter && a.project !== selectedProjectFilter) return false;
@@ -1146,6 +1194,15 @@ function render(): void {
             <button class="m-pill m-role-pill ${r.cls} ${selectedRoleFilter === r.key ? 'active' : ''}" data-role-tab="${r.key}">
               <span>${r.label}</span>
               <span class="m-pill-count">${r.count}</span>
+            </button>
+          `).join('')}
+        </section>
+
+        <section class="m-pills m-host-pills" aria-label="Filter by host">
+          ${hostFilterDefs.map((h) => `
+            <button class="m-pill m-host-pill ${h.cls} ${selectedHostFilter === h.key ? 'active' : ''}" data-host-tab="${h.key}">
+              <span>${h.label}</span>
+              <span class="m-pill-count">${h.count}</span>
             </button>
           `).join('')}
         </section>
@@ -1275,6 +1332,14 @@ function render(): void {
               <button class="btn role-tab-btn ${r.cls} ${selectedRoleFilter === r.key ? 'active' : ''}" data-role-tab="${r.key}">
                 <span>${r.key === 'ALL' ? 'All' : r.label}</span>
                 <span class="role-tab-count">${r.count}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="role-tabs host-tabs" role="group" aria-label="Filter by host">
+            ${hostFilterDefs.map((h) => `
+              <button class="btn role-tab-btn host-tab-btn ${h.cls} ${selectedHostFilter === h.key ? 'active' : ''}" data-host-tab="${h.key}">
+                <span>${h.key === 'ALL' ? 'All' : h.label}</span>
+                <span class="role-tab-count">${h.count}</span>
               </button>
             `).join('')}
           </div>
@@ -1993,6 +2058,14 @@ function render(): void {
     });
   });
 
+  document.querySelectorAll('[data-host-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const target = (el.getAttribute('data-host-tab') as typeof selectedHostFilter) || 'ALL';
+      selectedHostFilter = target;
+      render();
+    });
+  });
+
   document.querySelectorAll('[data-filter]').forEach((el) => {
     el.addEventListener('click', () => {
       const target = (el.getAttribute('data-filter') as typeof selectedFilter) || 'ALL';
@@ -2408,6 +2481,7 @@ function renderDrawer(mobile = false): string {
                   <span>${esc(agent.state)}</span>
                 </div>
                 <span class="m-project">◈ ${esc(agent.project)}</span>
+                ${renderHostBadge(agent, true)}
               </div>
               <div class="m-drawer-title">${esc(convName)}</div>
               ${renderAgentAndSkillBadges(agent, true, true)}
@@ -2440,7 +2514,11 @@ function renderDrawer(mobile = false): string {
       <aside class="drawer">
         <div class="drawer-head">
           <div>
-            <div class="project-badge">◈ ${esc(agent.project)}</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="project-badge">◈ ${esc(agent.project)}</div>
+              ${renderHostBadge(agent, false)}
+              ${agent.host?.environmentId && agent.host.environmentId !== 'local' ? `<span class="timestamp">env: ${esc(agent.host.environmentId)}</span>` : ''}
+            </div>
             <div class="conv-name" style="margin-top:8px">${esc(convName)}</div>
             ${renderAgentAndSkillBadges(agent, false, true) ? `<div class="drawer-meta-strip" style="margin-top:8px">${renderAgentAndSkillBadges(agent, false, true)}</div>` : ''}
             ${agent.task && agent.task !== convName ? `<div class="task-text" style="margin-top:4px;font-size:13px;color:var(--text-1)">${esc(agent.task)}</div>` : ''}
@@ -2698,6 +2776,8 @@ function computeTelemetryFingerprint(data: TelemetryPayload): string {
       a.artifactCount,
       a.pinned,
       a.starred,
+      a.host?.kind,
+      a.host?.label,
       a.forge?.actionsStatus,
       a.forge?.openPrs,
       a.forge?.openIssues,
