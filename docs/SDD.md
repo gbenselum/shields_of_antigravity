@@ -35,6 +35,7 @@
 | **27** | "Attach to Chat" Named Context Pills | *Draft* | Pending clarifications |
 | **28** | Custom `.jsonl` Transcript Viewer & Inline Chat Card | *Draft* | Pending scope selection |
 | **30** | Antigravity v2.43.x Compatibility, Auto-Mode & Polish | **Implemented** | `sendMessage` `_meta` target fix, MCP tool `annotations`, Argon/3.6/3.7/Orchestrator pricing, Remote Agents synthesis & light-theme CSS |
+| **31** | Host & Remote Execution Badge on Every Card | **Implemented** | `host` classification (`local`/`remote_control`/`ssh`/`cloud`), badge on every Desktop/Mobile card & Drawer, composable Host Filter (`All · Local · Remote · SSH`) |
 
 ---
 
@@ -828,3 +829,47 @@ Antigravity now supports two new MCP App surfaces:
    - Ensure `ConversationService` entries from Remote Control / Remote Agents that lack local `~/.gemini/antigravity/brain/<id>` directories render cleanly with metadata/state and no filesystem errors.
 5. **Custom `/theme` & Light-Theme Audit (`ui/src/template.html`, `galaga.ts`, `topology.ts`):**
    - Audit `<canvas>` surfaces and hardcoded pill colors so S.H.I.E.L.D. stays legible under custom light themes created with `/theme`.
+
+---
+
+## Idea 31: Host & Remote Execution Badge on Every Card (Local / Remote Control / SSH)
+
+- **Status:** Implemented
+- **Target Components:**
+  - Backend environment/host extraction: `ConversationService` metadata (`environmentId`, `projectId`) + local/SSH detection in [bin/shield-server.py](file:///home/gabriel/Projects/shields_of_antigravity/bin/shield-server.py)
+  - Frontend card badge & host filter: `renderCard()`, `renderMobileCard()`, `renderDrawer()`, and filter bar in [ui/src/main.ts](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/main.ts)
+  - Styles: compact host/remote badge & host filter pills in [ui/src/template.html](file:///home/gabriel/Projects/shields_of_antigravity/ui/src/template.html)
+- **Locked Decisions:**
+  - **Show on Every Card:** Display the host badge on **all cards** (including local `🖥 <hostname>`), so you can always see which machine an agent is running on.
+  - **Host Filter:** Add a **Host / Environment filter** (`All · Local · Remote · SSH`) in the filter bar (composable with State, Role, and Project filters).
+
+### Research Findings (What Signals Exist Today)
+1. **Antigravity `ConversationService` (`metadata.environmentId`):**
+   - Every `Conversation` returned by `ListConversations` / `GetConversation` includes `metadata.environmentId` (the execution environment within `projectId` — e.g., local machine, paired **Remote Control** computer, **SSH Remote**, or cloud **Remote Agent**).
+2. **Local Transcript Presence (`~/.gemini/antigravity/brain/<id>`):**
+   - Local conversations have a matching `brain/<id>` directory on disk; **Remote-only** conversations (Remote Control / Remote Agents) may exist in `ConversationService` without a local `brain/` folder.
+3. **SSH Remote Session Detection (`bin/shield-server.py`):**
+   - When S.H.I.E.L.D. or an agent runs inside an SSH session, standard env vars (`SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`) + `socket.gethostname()` identify the host machine.
+
+### Proposed Implementation Plan
+1. **Host & Execution Mode Classification (`bin/shield-server.py`):**
+   - Extract `environmentId` from `ConversationService` metadata and map it to a clean `hostInfo` object per conversation:
+     ```json
+     "host": {
+       "kind": "local" | "remote_control" | "ssh" | "cloud",
+       "label": "arch-desktop" | "macbook-pro" | "SSH: prod-box" | "Remote",
+       "environmentId": "..."
+     }
+     ```
+   - Classify as:
+     - **`ssh`** if `environmentId` indicates an SSH remote or `SSH_CONNECTION` is active for that environment.
+     - **`remote_control`** / **`cloud`** if `environmentId` is non-local or the conversation has no local `brain/<id>` directory.
+     - **`local`** otherwise (labeled with `socket.gethostname()`).
+2. **Card & Drawer Display (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Show a compact host pill on **every Desktop & Mobile card** (e.g., next to the project badge or card footer):
+     - Local: `🖥 <hostname>` (subtle/muted so it doesn't add noise)
+     - SSH Remote: `🔐 SSH · <host>` (amber/cyan accent)
+     - Remote Control / Remote Agent: `🌐 <host-or-env>` (distinct remote badge)
+   - Show the full `environmentId` and host details in the **Detail Drawer** header.
+3. **Host Filter (`ui/src/main.ts` & `ui/src/template.html`):**
+   - Add `let selectedHostFilter: 'ALL' | 'local' | 'remote_control' | 'ssh' = 'ALL';` (composable with State, Role, Project, and Search) with live counts in the filter bar.

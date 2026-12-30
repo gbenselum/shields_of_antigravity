@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -42,6 +43,30 @@ DEFAULT_PREFS: Dict[str, Any] = {
     "costWindow": "24h",
 }
 _PREFS_LOCK = threading.Lock()
+_LOCAL_HOSTNAME = socket.gethostname() or "localhost"
+
+
+def _classify_host_info(env_id: str, has_local_brain: bool) -> Dict[str, str]:
+    raw_env = (env_id or "").strip()
+    low = raw_env.lower()
+    is_ssh_env = "ssh" in low or (has_local_brain and not raw_env and bool(os.environ.get("SSH_CONNECTION")))
+    if is_ssh_env:
+        host_lbl = _LOCAL_HOSTNAME
+        if raw_env:
+            cleaned = re.sub(r"^ssh://", "", raw_env, flags=re.IGNORECASE)
+            cleaned = re.sub(r"^ssh[:\s]+", "", cleaned, flags=re.IGNORECASE)
+            cleaned = cleaned.split("/")[-1].split("@")[-1].strip()
+            if cleaned:
+                host_lbl = cleaned
+        return {"kind": "ssh", "label": f"SSH · {host_lbl}", "environmentId": raw_env or "ssh"}
+
+    is_local_env = not raw_env or any(tok in low for tok in ("local", "default", _LOCAL_HOSTNAME.lower()))
+    if not has_local_brain or not is_local_env:
+        kind = "cloud" if ("cloud" in low or "sandbox" in low) else "remote_control"
+        lbl = raw_env if raw_env and not low.startswith("local") else ("Cloud" if kind == "cloud" else "Remote")
+        return {"kind": kind, "label": lbl[:28], "environmentId": raw_env}
+
+    return {"kind": "local", "label": _LOCAL_HOSTNAME, "environmentId": raw_env or "local"}
 
 
 def _prefs_path() -> Path:
@@ -2032,6 +2057,7 @@ def _inspect_conversation(
         "artifactCount": len(artifacts),
         "tokens": final_tokens,
         "cost": _compute_conversation_cost(full_meta.get("usageEntries") or [], now=now),
+        "host": _classify_host_info("", True),
         "ageSeconds": round(age_seconds, 1),
         "updatedAt": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
     }
@@ -2239,12 +2265,14 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
             if not cs:
                 continue
             ann = cs.get("annotations") if isinstance(cs.get("annotations"), dict) else {}
+            meta_cs = cs.get("metadata") if isinstance(cs.get("metadata"), dict) else {}
             st = cs.get("state") if isinstance(cs.get("state"), dict) else {}
             if ann.get("title"):
                 a["name"] = str(ann["title"])
             a["pinned"] = bool(ann.get("pinned", False))
             a["starred"] = bool(ann.get("starred", False))
             a["archived"] = bool(ann.get("archived", False))
+            a["host"] = _classify_host_info(str(meta_cs.get("environmentId") or ""), True)
             run_state = str(st.get("runState", ""))
             if run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING") and a["state"] != "ERROR":
                 a["state"] = "ACTIVE"
@@ -2300,6 +2328,7 @@ def scan_agents(limit: int = 20, state_filter: str = "all", page_token: str = ""
                 "artifactCount": 0,
                 "tokens": {"input": 0, "output": 0, "cached": 0},
                 "cost": _compute_conversation_cost([], now=now),
+                "host": _classify_host_info(str(meta_cs.get("environmentId") or ""), False),
                 "ageSeconds": round(age_s, 1),
                 "updatedAt": datetime.fromtimestamp(upd_ts, tz=timezone.utc).isoformat(),
                 "pinned": bool(ann.get("pinned", False)),
